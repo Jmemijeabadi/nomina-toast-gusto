@@ -27,3 +27,7 @@ retenidos_*.csv
 
 # Documento operativo: nombres y montos reales de la nomina.
 PRUEBA_DE_SUBIDA.md
+
+# Registro de cada corrida de la linea de comandos: totales por sucursal y la
+# huella de los turnos. No trae nombres, pero es salida, no codigo.
+corrida_*.json

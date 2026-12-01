@@ -168,6 +168,22 @@ class TestContratoDelCSV(unittest.TestCase):
     # decir "todo bien", porque no se reviso lo que se va a subir.
     VERIFICA_LA_CORRIDA = True
 
+    # Como se llama cada prueba en el letrero del boton si falla. El nombre de
+    # la prueba vuelto frase se lee como afirmacion: "Las filas son exactamente
+    # las del template: ..." decia en negritas lo contrario de lo que seguia.
+    TITULOS = {
+        "test_ninguna_celda_dice_cero_punto_cero":
+            "Celdas con 0.0 en el archivo",
+        "test_el_custom_earning_de_la_prima_queda_vacio":
+            "Columna Meal Break Violation del archivo",
+        "test_las_filas_son_exactamente_las_del_template":
+            "Renglones del archivo contra la plantilla de Gusto",
+        "test_la_prima_nunca_pasa_de_28_horas_por_periodo":
+            "Tope de la prima de meal por persona",
+        "test_ninguna_fila_viene_sin_identidad":
+            "Renglones del archivo sin id de Gusto",
+    }
+
     @classmethod
     def setUpClass(cls):
         cls.csvs = []
@@ -248,11 +264,34 @@ class TestReconciliacion(unittest.TestCase):
     # Compara contra Toast de verdad: si se salta, tampoco hay "todo bien".
     VERIFICA_LA_CORRIDA = True
 
+    # Como se llama cada prueba en el letrero del boton si falla (ver
+    # TestContratoDelCSV.TITULOS).
+    TITULOS = {
+        "test_toda_location_que_trabajo_esta_mapeada":
+            "Sucursales de Toast con horas y sin empresa de Gusto",
+        "test_nadie_se_cae_de_la_lista_de_retenidos":
+            "Lista de quien se paga a mano",
+        "test_el_cuadre_de_horas_cierra_sin_hueco":
+            "Cierre de horas del periodo",
+        "test_las_horas_de_un_periodo_cerrado_cuadran_con_el_csv":
+            "Comparacion de los archivos contra Toast",
+    }
+
+    # Si ni siquiera se pudo empezar (Toast no respondio), eso no es una falla
+    # de la nomina y no se le pone el nombre de esta clase a quien la corre.
+    SI_NO_ARRANCA = {
+        "tipo": "sin_conexion",
+        "titulo": "Conexion con Toast",
+        "mensaje": ("No se pudo hablar con Toast para revisar los archivos. No es "
+                    "una falla de la nomina: intenta de nuevo en unos minutos y, "
+                    "si sigue igual, avisa a quien administra la herramienta."),
+    }
+
     @classmethod
     def setUpClass(cls):
         if not (os.environ.get("TOAST_CLIENT_ID")
                 and os.environ.get("TOAST_CLIENT_SECRET")):
-            raise unittest.SkipTest("sin credenciales de Toast")
+            raise unittest.SkipTest(MOTIVO_SIN_CREDENCIALES)
         cls.client = toast_payroll.ToastClient.from_env()
         cls.locations = toast_payroll.resolve_locations(cls.client)
 
@@ -261,7 +300,9 @@ class TestReconciliacion(unittest.TestCase):
         abriera una sucursal. Lo que importa no es cuantas hay sino que ninguna
         con horas se quede fuera de Gusto: una sucursal dada de alta pero sin
         turnos todavia no le debe dinero a nadie."""
-        inicio, fin, _ = toast_payroll.previous_closed_pay_period()
+        # El periodo que genero la pantalla: si falla, el mensaje cita el
+        # periodo que la persona tiene enfrente y no otro.
+        inicio, fin = periodo_a_verificar()
         self.assertGreaterEqual(len(self.locations), 2)
         medidas = 0
         for location in self.locations:
@@ -303,7 +344,7 @@ class TestReconciliacion(unittest.TestCase):
         fila y se compara con datos. La misma comprobacion corre con un Toast de
         mentiras en TestNadieAvisadoSeCaeDeLaLista, donde si se ve fallar.
         """
-        inicio, fin, _ = toast_payroll.previous_closed_pay_period()
+        inicio, fin = periodo_a_verificar()
         resultado = gusto_export.build(self.client, inicio, fin, {})
         sin_fila = gusto_export.retenidos_avisados_sin_fila(resultado)
         self.assertEqual(
@@ -314,7 +355,7 @@ class TestReconciliacion(unittest.TestCase):
 
     def test_el_cuadre_de_horas_cierra_sin_hueco(self):
         """entro == al CSV + retenido. Si no, hay horas que no estan en ningun lado."""
-        inicio, fin, _ = toast_payroll.previous_closed_pay_period()
+        inicio, fin = periodo_a_verificar()
         resultado = gusto_export.build(self.client, inicio, fin, {})
         hueco = (resultado["hours_reported"] - resultado["hours_placed"]
                  - resultado["hours_held"])
@@ -401,6 +442,12 @@ CSV_DIR = os.environ.get("PAYROLL_CSV_DIR", ".")
 # no hay ninguno. Lo lee quien corre la nomina, asi que dice que hacer.
 MOTIVO_SIN_ARCHIVOS = ("todavia no hay archivos generados que revisar: genera los "
                        "archivos del periodo y corre los tests otra vez")
+
+# Lo mismo cuando faltan las credenciales de Toast: quien corre la nomina no
+# las pone, asi que el motivo dice a quien avisar.
+MOTIVO_SIN_CREDENCIALES = ("no hay credenciales de Toast, asi que los archivos no se "
+                           "pudieron comparar contra Toast: avisa a quien administra "
+                           "la herramienta")
 
 # Lo que una prueba quiere que se vea cuando TODO sale bien. Va al resumen que
 # lee la pantalla: asi el letrero verde dice cuantas horas tiene Toast y a donde
@@ -1150,6 +1197,28 @@ class TestLaPantallaDeResultados(unittest.TestCase):
                 "tacos-franc-bonita-llc": gusto_export.load_tip_report(nc),
                 "tacos-franc-gaslamp-llc": gusto_export.load_tip_report(gl)})
 
+    def _indice_del_periodo_de_referencia(self, sel):
+        """En que lugar del selector esta el periodo de los reportes de referencia.
+
+        Se busca con el mismo rotulo que arma la pantalla (mes en espanol, sin
+        cero a la izquierda). Buscar "05 Sep" a mano dejo de servir el dia que
+        la pantalla cambio de formato, y como esta clase solo corre con
+        credenciales, nadie lo vio hasta correrla contra Toast de verdad.
+        """
+        meses = gusto_export.MESES
+        rotulo = (f"{self.INICIO.day} {meses[self.INICIO.month - 1]} al "
+                  f"{self.FIN.day} {meses[self.FIN.month - 1]} {self.FIN.year}")
+        indice = next((i for i, o in enumerate(sel.options)
+                       if str(o).lower().startswith(rotulo.lower())), None)
+        if indice is None:
+            # La pantalla ofrece los ultimos periodos cerrados. Cuando el de
+            # referencia salga de esa lista, lo viejo son los reportes, no la
+            # herramienta: se dice y no se pinta de rojo.
+            self.skipTest(f"el periodo de referencia ({rotulo}) ya no esta entre "
+                          f"los que ofrece la pantalla: hay que renovar los "
+                          f"reportes de tips de referencia")
+        return indice
+
     def _app(self, resultado):
         """Corre app.py de verdad con este resultado ya generado."""
         from streamlit.testing.v1 import AppTest
@@ -1161,7 +1230,7 @@ class TestLaPantallaDeResultados(unittest.TestCase):
         at.session_state["acceso_ok"] = True
         at.run()
         sel = at.selectbox[0]
-        sel.set_value(next(i for i, o in enumerate(sel.options) if "05 Sep" in str(o)))
+        sel.set_value(self._indice_del_periodo_de_referencia(sel))
         at.run()
         at.session_state["resultado"] = resultado
         at.session_state["huella"] = (self.INICIO, self.FIN, ())
@@ -1281,7 +1350,7 @@ class TestLaPantallaDeResultados(unittest.TestCase):
         at.session_state["acceso_ok"] = True
         at.run()
         sel = at.selectbox[0]
-        sel.set_value(next(i for i, o in enumerate(sel.options) if "05 Sep" in str(o)))
+        sel.set_value(self._indice_del_periodo_de_referencia(sel))
         at.run()
         if archivos:
             at.file_uploader[0].set_value(archivos)
@@ -1329,7 +1398,7 @@ class TestLaPantallaDeResultados(unittest.TestCase):
         victima["prima"] = 2.0
         r["premium_reported"] += 2.0
         r["premium_held"] += 2.0
-        tabla = next(m for m in self._marcos(self._app(r)) if "Por que" in m.columns)
+        tabla = next(m for m in self._marcos(self._app(r)) if "Que hacer" in m.columns)
         fila = tabla[tabla["Persona"] == victima["nombre"]]
         self.assertEqual(len(fila), 1)
         self.assertEqual(fila.iloc[0]["Break premium hrs"], "2.00")
@@ -1357,7 +1426,7 @@ class TestLaPantallaDeResultados(unittest.TestCase):
         r = copy.deepcopy(self.base)
         self.assertTrue(any(h["horas"] > 0 for h in r["held_back"]))
         r["avisos"] = [a for a in r["avisos"] if a["grupo"] != "alta_en_gusto"]
-        tablas = [m for m in self._marcos(self._app(r)) if "Por que" in m.columns]
+        tablas = [m for m in self._marcos(self._app(r)) if "Que hacer" in m.columns]
         self.assertEqual(len(tablas), 1, "la lista de retenidos no salio")
 
     def test_con_un_solo_reporte_genera_esa_sucursal(self):
@@ -2333,6 +2402,9 @@ class TestLosArchivosDeLaCorrida(ConEscenario):
 
     def test_la_linea_de_comandos_escribe_con_la_misma_funcion(self):
         """main() de principio a fin, contra el Toast de mentiras."""
+        # Con el reloj puesto: main() no corre un periodo que no ha cerrado, y
+        # sin esto la prueba pasaba solo porque hoy es despues de ese cierre.
+        poner_el_reloj(en_california(2026, 9, 21, 15, 12), self.addCleanup)
         with self.esc.configuracion() as cliente:
             self.addCleanup(setattr, gusto_export, "ToastClient", gusto_export.ToastClient)
             gusto_export.ToastClient = type(
@@ -2477,7 +2549,8 @@ class TestElCuadreContraToast(ConEscenario):
         self.assertNotIn("Gaslamp", cuadre["mensaje"], "esa sucursal no cambio")
         self.assertNotIn("sin explicar", cuadre["mensaje"].lower())
         self.assertEqual(cuadre["cambios"], [
-            {"sucursal": "National City", "al_generar": 86.25, "ahora": 89.75}])
+            {"sucursal": "National City", "al_generar": 86.25, "ahora": 89.75,
+             "turnos_al_generar": 10, "turnos_ahora": 11, "que": "horas"}])
 
     def test_dos_minutos_corregidos_tambien_son_un_cambio(self):
         """La tolerancia del cuadre (0.05 h) lo dejaria pasar como si nada."""
@@ -2990,9 +3063,10 @@ class TestLaListaDeRetenidosEnPantalla(unittest.TestCase):
 
     def setUp(self):
         app = de_app("COLUMNAS_DE_RETENIDOS", "marco_retenidos", "fuera_del_archivo",
-                     "texto_del_veredicto")
+                     "texto_del_veredicto", "cuantos", "etiqueta_de_retenidos")
         self.marco, self.veredicto = app["marco_retenidos"], app["texto_del_veredicto"]
         self.fuera = app["fuera_del_archivo"]
+        self.etiqueta = app["etiqueta_de_retenidos"]
         self.retenidos = [
             fila_de_prueba("Nueva, Lola", 43.59, 40.0, 3.59, 0.0, toast_guid="e1",
                            prima=2.0, motivo="registro nuevo",
@@ -3021,42 +3095,102 @@ class TestLaListaDeRetenidosEnPantalla(unittest.TestCase):
         self.assertEqual(tabla.iloc[1]["Que hacer"], "pagarle a mano")
 
     def test_el_letrero_dice_cuanta_gente_y_cuantas_horas_quedaron_fuera(self):
-        nivel, texto = self.veredicto("14 Nov – 27 Nov 2026", False, True, 3,
+        nivel, texto = self.veredicto("14 nov – 27 nov 2026", False, True, 3,
                                       self.retenidos)
         self.assertEqual(nivel, "warning")
-        self.assertIn("### ⚠️ 3 persona(s) con 57.59 h quedaron FUERA del archivo", texto)
-        self.assertIn("hay que pagarles a mano", texto)
-        self.assertIn("Ademas revisa otras 2 cosa(s) antes de subir", texto)
+        self.assertIn("### ⚠️ 57.59 h de 3 personas quedaron FUERA del archivo", texto)
+        self.assertIn("a esas personas hay que pagarles a mano", texto)
+        self.assertIn("con sus horas regulares, de overtime y dobles", texto)
+        self.assertIn("Ademas revisa otras 2 cosas antes de subir", texto)
         self.assertNotIn("Las cuentas cuadran", texto)
         self.assertNotIn("Listos —", texto)
 
     def test_si_lo_unico_pendiente_es_esa_gente_no_inventa_otras_cosas(self):
-        _, texto = self.veredicto("14 Nov – 27 Nov 2026", False, True, 1, self.retenidos)
+        _, texto = self.veredicto("14 nov – 27 nov 2026", False, True, 1, self.retenidos)
         self.assertNotIn("Ademas revisa", texto)
 
+    def test_el_numero_va_con_su_palabra_en_singular_o_plural(self):
+        """Decia "otras 1 cosa(s)" y "1 persona(s)"."""
+        uno = [self.retenidos[1]]
+        _, texto = self.veredicto("14 nov – 27 nov 2026", False, True, 2, uno)
+        self.assertIn("### ⚠️ 14.00 h de 1 persona quedaron FUERA del archivo", texto)
+        self.assertIn("a esa persona hay que pagarle a mano", texto)
+        self.assertIn("Ademas revisa otra cosa antes de subir.", texto)
+        _, texto = self.veredicto("14 nov – 27 nov 2026", False, True, 1, [])
+        self.assertIn("revisa 1 cosa antes de subir", texto)
+        for frase in ("(s)", "otras 1"):
+            self.assertNotIn(frase, texto)
+            self.assertNotIn(frase, self.veredicto(
+                "14 nov – 27 nov 2026", False, True, 4, self.retenidos)[1])
+
+    def test_con_un_solo_archivo_no_habla_de_los_archivos(self):
+        """Quien genera una sola sucursal tiene un archivo, no varios."""
+        casos = [
+            ((False, True, 0, []), "### ✅ Listo para subir a Gusto"),
+            ((False, True, 2, []), "### ⚠️ Listo — revisa 2 cosas antes de subir"),
+            ((True, False, 0, []), "### ❌ No subas este archivo"),
+            ((False, True, 1, [self.retenidos[1]]), "El archivo esta listo, pero"),
+        ]
+        for (bloqueado, cuadra, pendientes, retenidos), frase in casos:
+            with self.subTest(frase=frase):
+                _, texto = self.veredicto("14 nov – 27 nov 2026", bloqueado, cuadra,
+                                          pendientes, retenidos, archivos=1)
+                self.assertIn(frase, texto)
+                self.assertNotIn("archivos", texto)
+                self.assertNotIn("las descargas", texto)
+        _, texto = self.veredicto("14 nov – 27 nov 2026", False, True, 1,
+                                  [self.retenidos[1]], archivos=2)
+        self.assertIn("Los archivos estan listos, pero", texto)
+
+    def test_con_horas_excluidas_no_dice_que_lo_demas_si_va(self):
+        """Con un registro EXCLUIR que trabajo, "las demas horas si van en los
+        archivos" era falso: esas no van ni al archivo ni a la lista."""
+        _, texto = self.veredicto("14 nov – 27 nov 2026", False, True, 1,
+                                  self.retenidos)
+        self.assertIn("Las demas horas que se leyeron de Toast si van en los "
+                      "archivos.", texto)
+        _, texto = self.veredicto("14 nov – 27 nov 2026", False, True, 2,
+                                  self.retenidos, horas_excluidas=3.5)
+        self.assertNotIn("Las demas horas", texto)
+        self.assertIn("Ademas hay 3.50 h de registros marcados EXCLUIR que no van en "
+                      "los archivos ni en esa lista.", texto)
+        _, texto = self.veredicto("14 nov – 27 nov 2026", False, True, 1, [],
+                                  horas_excluidas=40.0)
+        self.assertIn("Las cuentas cuadran, sin contar 40.00 h de registros marcados "
+                      "EXCLUIR.", texto)
+
     def test_con_solo_tips_o_prima_fuera_no_dice_cero_horas(self):
-        _, texto = self.veredicto("14 Nov – 27 Nov 2026", False, True, 1,
+        _, texto = self.veredicto("14 nov – 27 nov 2026", False, True, 1,
                                   [self.retenidos[2]])
-        self.assertIn("1 persona(s) tienen tips o break premium FUERA del archivo", texto)
-        self.assertNotIn("0.00 h", texto)
+        self.assertIn("1 persona tiene tips o break premium FUERA del archivo", texto)
+        self.assertIn("con lo que se le debe a cada quien", texto)
+        for frase in ("0.00 h", "horas regulares, de overtime y dobles"):
+            self.assertNotIn(frase, texto)
+        # Y la etiqueta del desplegable de la lista tampoco.
+        self.assertEqual(self.etiqueta([self.retenidos[2]]), "1 · $25.00 de tips")
+        self.assertEqual(self.etiqueta(self.retenidos), "3 · 57.59 h · 2.00 h de prima")
+        solo_prima = [fila_de_prueba("Conprima, Rita", 0.0, prima=1.0, toast_guid="e4")]
+        self.assertEqual(self.etiqueta(solo_prima), "1 · 1.00 h de prima")
 
     def test_sin_nadie_fuera_el_letrero_es_el_de_siempre(self):
-        self.assertEqual(self.veredicto("14 Nov – 27 Nov 2026", False, True, 0, [])[0],
+        self.assertEqual(self.veredicto("14 nov – 27 nov 2026", False, True, 0, [])[0],
                          "success")
-        nivel, texto = self.veredicto("14 Nov – 27 Nov 2026", False, True, 2, [])
+        nivel, texto = self.veredicto("14 nov – 27 nov 2026", False, True, 2, [])
         self.assertEqual(nivel, "warning")
-        self.assertIn("Listos — revisa 2 cosa(s) antes de subir", texto)
-        nivel, texto = self.veredicto("14 Nov – 27 Nov 2026", True, False, 2,
+        self.assertIn("Listos — revisa 2 cosas antes de subir", texto)
+        self.assertIn("Las cuentas cuadran. Lo que hay que mirar esta justo abajo de "
+                      "las descargas.", texto)
+        nivel, texto = self.veredicto("14 nov – 27 nov 2026", True, False, 2,
                                       self.retenidos)
         self.assertEqual(nivel, "error")
         self.assertIn("No subas estos archivos", texto)
 
     def test_dos_registros_con_el_mismo_nombre_son_dos_personas(self):
-        """Se cuenta por registro de Toast: en dos sucursales puede haber dos
-        personas que se llaman igual."""
+        """Se cuenta por registro de Toast: dos personas pueden llamarse igual,
+        tambien en la misma sucursal (o ser la misma con un reingreso)."""
         iguales = [fila_de_prueba("Nueva, Lola", 6.0, 6.0, 0.0, 0.0, toast_guid="e1"),
-                   fila_de_prueba("Nueva, Lola", 5.0, 5.0, 0.0, 0.0, toast_guid="e2",
-                                  sucursal="National City")]
+                   fila_de_prueba("Nueva, Lola", 5.0, 5.0, 0.0, 0.0, toast_guid="e2")]
+        self.assertEqual(iguales[0]["sucursal"], iguales[1]["sucursal"])
         self.assertEqual(self.fuera(iguales), (2, 11.0))
 
 
@@ -3225,7 +3359,12 @@ class TestLaPantallaConToastFalso(PantallaConToastFalso):
     def test_el_letrero_dice_que_hay_gente_fuera_del_archivo(self):
         letreros = [w.value for w in self.at.warning if "###" in (w.value or "")]
         self.assertEqual(len(letreros), 1)
-        self.assertIn("1 persona(s) con 50.00 h quedaron FUERA del archivo", letreros[0])
+        self.assertIn("50.00 h de 1 persona quedaron FUERA del archivo", letreros[0])
+        # Se genero una sola sucursal: un archivo.
+        self.assertIn("El archivo esta listo, pero a esa persona hay que pagarle a "
+                      "mano", letreros[0])
+        self.assertIn("Las demas horas que se leyeron de Toast si van en el archivo.",
+                      letreros[0])
         self.assertNotIn("Las cuentas cuadran", letreros[0])
 
     def test_la_lista_de_esa_gente_abre_expandida(self):
@@ -3396,7 +3535,7 @@ class TestElLetreroDeLosTests(unittest.TestCase):
         for variable in ("PAYROLL_CSV_DIR", "PAYROLL_CSV_PERIODO",
                          "PAYROLL_RESUMEN_TESTS"):
             self.assertIn(variable, fuente)
-        self.assertIn("letrero_de_tests(resumen, proceso.returncode)", fuente)
+        self.assertIn("letrero_de_tests(resumen, proceso.returncode, detenida=", fuente)
         # Solo se dan por revisados los archivos que armo esta version: si la
         # herramienta se actualizo a media sesion, los de antes no cuentan.
         self.assertIn("== gusto_export.VERSION_DEL_RESULTADO", fuente)
@@ -3448,15 +3587,15 @@ class TestElResumenDeLaCorrida(unittest.TestCase):
         fallas = {f["titulo"]: (f["tipo"], f["mensaje"]) for f in resumen["fallas"]}
         self.assertEqual(fallas, {
             # El mensaje propio de la asercion, sin el "False is not true".
-            "Las horas cuadran":
+            "Al revisar: las horas cuadran":
                 ("falla", "Las horas de Toast cambiaron: vuelve a generar."),
             # Sin mensaje propio, la primera linea del docstring.
-            "Cada renglon trae su identidad":
+            "Al revisar: cada renglon trae su identidad":
                 ("falla", "Ningun renglon del archivo viene sin su id de Gusto."),
             # Un error que la herramienta ya explica se dice tal cual.
-            "Toast responde":
+            "Al revisar: toast responde":
                 ("error", "No se pudo hablar con Toast despues de 6 intentos."),
-            "Algo que nadie previo":
+            "Al revisar: algo que nadie previo":
                 ("error", "error inesperado (KeyError: 'no_esta')"),
         })
         self.assertNotIn("Traceback", json.dumps(resumen))
@@ -3756,7 +3895,2944 @@ class TestElContratoConArchivosDeMentiras(ConEscenario):
         toast_payroll.write_csv(ruta, filas, gusto_export.GUSTO_COLUMNS)
         resultado = self._contrato()
         self.assertEqual([f["titulo"] for f in resultado.fallas_en_palabras],
-                         ["Las filas son exactamente las del template"])
+                         ["Renglones del archivo contra la plantilla de Gusto"])
+
+
+# ── el reparto contra Toast y el momento de la lectura ──
+#
+# Quien corre la nomina compara el archivo contra Toast columna por columna.
+# El total de cada persona es el mismo; a unas pocas les cambia en que columna
+# caen las horas, por dos reglas de California que Toast no aplica. Aqui se
+# prueba que la herramienta lo explique persona por persona, que diga cuando
+# leyo Toast y que avise de lo que se toco en Toast despues del cierre.
+
+LUNES = 0
+
+
+class TestElSeptimoDiaConOtroInicioDeSemana(unittest.TestCase):
+    """El septimo dia se mide en la MISMA semana laboral que las 40 horas.
+
+    is_seventh_consecutive_day armaba la semana con el inicio por default
+    (sabado) aunque compute_overtime recibiera otro. No llego a afectar porque
+    el inicio siempre ha sido sabado; con cualquier otro, el septimo dia se
+    habria pagado en la semana equivocada.
+    """
+
+    # Siete dias seguidos de 6 h: de lunes 7 a domingo 13 de septiembre...
+    DE_LUNES_A_DOMINGO = {f"202609{dia:02d}": 6.0 for dia in range(7, 14)}
+    # ...y de sabado 5 a viernes 11.
+    DE_SABADO_A_VIERNES = {f"202609{dia:02d}": 6.0 for dia in range(5, 12)}
+
+    @staticmethod
+    def septimos(calculo) -> list:
+        return [dia for dia, partes in sorted(calculo["days"].items())
+                if partes["rule"].startswith(ca_overtime.RULE_SEVENTH_DAY)]
+
+    def test_con_semana_de_lunes_a_domingo_el_septimo_dia_es_el_domingo(self):
+        calculo = compute_overtime({"X": self.DE_LUNES_A_DOMINGO}, LUNES)["X"]
+        self.assertEqual(self.septimos(calculo), [date(2026, 9, 13)])
+        self.assertEqual(calculo["totals"],
+                         {"regular": 36.0, "overtime": 6.0, "double": 0.0})
+
+    def test_con_semana_de_lunes_siete_dias_de_sabado_a_viernes_no_son_una_semana(self):
+        """Son el fin de una semana laboral y el principio de la siguiente."""
+        calculo = compute_overtime({"X": self.DE_SABADO_A_VIERNES}, LUNES)["X"]
+        self.assertEqual(self.septimos(calculo), [])
+        self.assertEqual(calculo["totals"],
+                         {"regular": 42.0, "overtime": 0.0, "double": 0.0})
+
+    def test_la_funcion_usa_el_inicio_de_semana_que_recibe(self):
+        trabajados = {date(2026, 9, dia) for dia in range(7, 14)}
+        domingo = date(2026, 9, 13)
+        self.assertTrue(
+            ca_overtime.is_seventh_consecutive_day(domingo, trabajados, LUNES))
+        self.assertFalse(
+            ca_overtime.is_seventh_consecutive_day(domingo, trabajados, SABADO))
+        self.assertFalse(
+            ca_overtime.is_seventh_consecutive_day(date(2026, 9, 12), trabajados, LUNES),
+            "el sabado es el sexto dia de esa semana, no el septimo")
+
+    def test_con_sabado_todo_sale_igual_que_siempre(self):
+        por_default = compute_overtime({"X": self.DE_SABADO_A_VIERNES})["X"]
+        self.assertEqual(por_default,
+                         compute_overtime({"X": self.DE_SABADO_A_VIERNES}, SABADO)["X"])
+        self.assertEqual(self.septimos(por_default), [date(2026, 9, 11)])
+        self.assertEqual(por_default["totals"],
+                         {"regular": 36.0, "overtime": 6.0, "double": 0.0})
+        de_lunes = compute_overtime({"X": self.DE_LUNES_A_DOMINGO})["X"]
+        self.assertEqual(self.septimos(de_lunes), [])
+        self.assertEqual(de_lunes["totals"],
+                         {"regular": 42.0, "overtime": 0.0, "double": 0.0})
+
+
+def fuente_de(archivo: str) -> str:
+    """El codigo de un archivo de la herramienta, como texto."""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), archivo),
+              encoding="utf-8") as handle:
+        return handle.read()
+
+
+class TestElCierreConHoraDeCalifornia(unittest.TestCase):
+    """Un periodo cierra el sabado a las 4 a.m. de California.
+
+    previous_closed_pay_period le preguntaba la fecha al servidor, que en la
+    nube va en UTC: el viernes a las 4 de la tarde de California ya era sabado
+    para el, y la pantalla ofrecia el periodo como cerrado con gente todavia
+    trabajando. app.py repetia el error al decidir si un periodo seguia abierto.
+    """
+
+    # El periodo del 14 al 27 de noviembre de 2026 termina en viernes.
+    EL_ANTERIOR = (date(2026, 10, 31), date(2026, 11, 13))
+    EL_QUE_CIERRA = (date(2026, 11, 14), date(2026, 11, 27))
+    VIERNES_2359 = (2026, 11, 27, 23, 59)
+    SABADO_0359 = (2026, 11, 28, 3, 59)
+    SABADO_0400 = (2026, 11, 28, 4, 0)
+
+    def test_el_dia_de_negocio_cambia_a_las_cuatro_de_la_manana(self):
+        for partes, dia in ((self.VIERNES_2359, date(2026, 11, 27)),
+                            ((2026, 11, 28, 0, 0), date(2026, 11, 27)),
+                            (self.SABADO_0359, date(2026, 11, 27)),
+                            (self.SABADO_0400, date(2026, 11, 28))):
+            with self.subTest(hora=partes):
+                self.assertEqual(toast_payroll.dia_de_negocio(en_california(*partes)), dia)
+
+    def test_el_periodo_no_cierra_hasta_el_sabado_a_las_cuatro(self):
+        for partes, periodo in ((self.VIERNES_2359, self.EL_ANTERIOR),
+                                (self.SABADO_0359, self.EL_ANTERIOR),
+                                (self.SABADO_0400, self.EL_QUE_CIERRA)):
+            with self.subTest(hora=partes):
+                self.assertEqual(
+                    toast_payroll.previous_closed_pay_period(
+                        ahora=en_california(*partes))[:2], periodo)
+
+    def test_con_el_reloj_del_servidor_en_utc_el_cierre_no_se_adelanta(self):
+        """Lo que pasaba: viernes 4 de la tarde en California, sabado en UTC."""
+        poner_el_reloj(datetime(2026, 11, 28, 0, 0, tzinfo=timezone.utc), self.addCleanup)
+        self.assertEqual(toast_payroll.dia_de_negocio(), date(2026, 11, 27))
+        self.assertEqual(toast_payroll.previous_closed_pay_period()[:2], self.EL_ANTERIOR)
+        # Las 12:00 UTC del sabado son las 4:00 a.m. de California: ya cerro.
+        poner_el_reloj(datetime(2026, 11, 28, 11, 59, tzinfo=timezone.utc), self.addCleanup)
+        self.assertEqual(toast_payroll.previous_closed_pay_period()[:2], self.EL_ANTERIOR)
+        poner_el_reloj(datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc), self.addCleanup)
+        self.assertEqual(toast_payroll.previous_closed_pay_period()[:2], self.EL_QUE_CIERRA)
+
+    def test_el_fin_de_semana_en_que_cambia_el_horario(self):
+        """El domingo 1 de noviembre de 2026 el reloj se atrasa una hora a las
+        2 a.m. El periodo del 17 al 30 de octubre cierra el sabado 31, y el
+        corte del dia de negocio sigue siendo a las 4 del reloj de pared."""
+        utc = timezone.utc
+        self.assertEqual(toast_payroll.cierre_del_periodo(date(2026, 10, 30)).isoformat(),
+                         "2026-10-31T04:00:00-07:00")
+        el_de_antes = (date(2026, 10, 3), date(2026, 10, 16))
+        el_de_octubre = (date(2026, 10, 17), date(2026, 10, 30))
+        for instante, periodo in (
+                (en_california(2026, 10, 31, 3, 59), el_de_antes),
+                (en_california(2026, 10, 31, 4, 0), el_de_octubre),
+                (datetime(2026, 10, 31, 10, 59, tzinfo=utc), el_de_antes),
+                (datetime(2026, 10, 31, 11, 0, tzinfo=utc), el_de_octubre),
+                # El domingo del cambio el periodo sigue siendo ese.
+                (datetime(2026, 11, 1, 9, 30, tzinfo=utc), el_de_octubre)):
+            with self.subTest(instante=instante.isoformat()):
+                self.assertEqual(
+                    toast_payroll.previous_closed_pay_period(ahora=instante)[:2], periodo)
+        for instante, dia in (
+                (datetime(2026, 11, 1, 8, 30, tzinfo=utc), date(2026, 10, 31)),   # 1:30, verano
+                (datetime(2026, 11, 1, 9, 30, tzinfo=utc), date(2026, 10, 31)),   # 1:30 otra vez
+                (datetime(2026, 11, 1, 11, 59, tzinfo=utc), date(2026, 10, 31)),  # 3:59
+                (datetime(2026, 11, 1, 12, 0, tzinfo=utc), date(2026, 11, 1)),    # 4:00
+                # Y en marzo, cuando de las 2 se salta a las 3.
+                (datetime(2026, 3, 8, 10, 59, tzinfo=utc), date(2026, 3, 7)),     # 3:59
+                (datetime(2026, 3, 8, 11, 0, tzinfo=utc), date(2026, 3, 8))):     # 4:00
+            with self.subTest(instante=instante.isoformat()):
+                self.assertEqual(toast_payroll.dia_de_negocio(instante), dia)
+        # El cierre siguiente ya cae en horario de invierno.
+        self.assertEqual(toast_payroll.cierre_del_periodo(date(2026, 11, 13)).isoformat(),
+                         "2026-11-14T04:00:00-08:00")
+
+    def test_un_instante_sin_zona_se_toma_como_hora_de_california(self):
+        self.assertEqual(toast_payroll.dia_de_negocio(datetime(*self.SABADO_0359)),
+                         date(2026, 11, 27))
+        self.assertEqual(toast_payroll.dia_de_negocio(datetime(*self.SABADO_0400)),
+                         date(2026, 11, 28))
+
+    def test_con_un_dia_ya_calculado_responde_como_siempre(self):
+        """`today` sigue sirviendo: es un dia de negocio que alguien ya calculo."""
+        self.assertEqual(toast_payroll.previous_closed_pay_period(date(2026, 11, 27))[:2],
+                         self.EL_ANTERIOR)
+        self.assertEqual(toast_payroll.previous_closed_pay_period(date(2026, 11, 28))[:2],
+                         self.EL_QUE_CIERRA)
+
+    def test_la_pantalla_decide_con_el_mismo_reloj(self):
+        """Las funciones reales de app.py: que periodos ofrece y si uno sigue abierto."""
+        app = de_app("periodo_abierto", "periodos_recientes", "texto_del_periodo_en_curso")
+        viernes = date(2026, 11, 27)
+        for partes in (self.VIERNES_2359, self.SABADO_0359):
+            with self.subTest(hora=partes):
+                poner_el_reloj(en_california(*partes), self.addCleanup)
+                self.assertTrue(app["periodo_abierto"](viernes))
+                self.assertEqual(app["periodos_recientes"]()[0][:2], self.EL_ANTERIOR)
+                self.assertIn("del sabado 14 de nov al viernes 27 de nov, cierra el "
+                              "sabado 28 de nov a las 04:00, hora de California",
+                              app["texto_del_periodo_en_curso"]())
+        poner_el_reloj(en_california(*self.SABADO_0400), self.addCleanup)
+        self.assertFalse(app["periodo_abierto"](viernes))
+        recientes = app["periodos_recientes"]()
+        self.assertEqual([p[:2] for p in recientes[:2]],
+                         [self.EL_QUE_CIERRA, self.EL_ANTERIOR])
+
+    def test_la_linea_de_comandos_no_corre_un_periodo_que_no_ha_cerrado(self):
+        self.addCleanup(setattr, sys, "argv", sys.argv)
+        sys.argv = ["gusto_export.py", "--start", "2026-11-14", "--end", "2026-11-27"]
+
+        # Si deja pasar el periodo, lo siguiente es pedir las credenciales:
+        # aqui no las hay, y asi no se llama a Toast.
+        def sin_credenciales():
+            raise RuntimeError("en esta prueba no hay credenciales de Toast")
+        self.addCleanup(setattr, gusto_export, "ToastClient", gusto_export.ToastClient)
+        gusto_export.ToastClient = type(
+            "SinCredenciales", (), {"from_env": staticmethod(sin_credenciales)})
+
+        def correr():
+            errores = io.StringIO()
+            with contextlib.redirect_stderr(errores):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    return gusto_export.main(), errores.getvalue()
+
+        poner_el_reloj(en_california(*self.SABADO_0359), self.addCleanup)
+        codigo, dicho = correr()
+        self.assertEqual(codigo, 2)
+        self.assertIn("todavia hay gente checando", dicho)
+        self.assertIn("El periodo cierra el sabado 28 de nov a las 04:00, hora de "
+                      "California", dicho)
+        poner_el_reloj(en_california(*self.SABADO_0400), self.addCleanup)
+        codigo, dicho = correr()
+        self.assertEqual(codigo, 1, "ya cerro: lo unico que falta son las credenciales")
+        self.assertIn("en esta prueba no hay credenciales de Toast", dicho)
+
+    def test_nadie_le_pregunta_la_fecha_al_servidor(self):
+        """La fecha del servidor no es la de California: se pregunta a
+        toast_payroll.dia_de_negocio, que es el que se puede probar."""
+        for archivo in ("app.py", "toast_payroll.py", "gusto_export.py"):
+            fuente = fuente_de(archivo)
+            for prohibido in ("date.today()", "datetime.now()", "utcnow("):
+                with self.subTest(archivo=archivo, llamada=prohibido):
+                    self.assertNotIn(prohibido, fuente)
+
+
+class TestLaHoraDeLecturaDeToast(ConEscenario):
+    """El archivo es una foto de Toast, y ahora dice de que hora es la foto.
+
+    Sin eso, si alguien corrige un turno en Toast despues de generar, nada
+    indica que el archivo que ya se bajo dejo de corresponder.
+    """
+
+    CLAVE = "toast_leido_en"
+    ENCABEZADO_DE_GUSTO = (
+        "last_name,first_name,title,gusto_employee_id,regular_hours,overtime_hours,"
+        "double_overtime_hours,missed_break_hours,bonus,commission,paycheck_tips,"
+        "cash_tips,correction_payment,custom_earning_distributed_service_charges,"
+        "custom_earning_meal_break_violation,reimbursement,personal_note")
+
+    def setUp(self):
+        super().setUp()
+        ana = self.esc.empleado("Gaslamp Quarter", "Prueba", "Ana", gusto_id="g00001")
+        self.esc.turno(ana, SEMANA_1[2], horas=8.0, con_meal=True)
+
+    def test_el_resultado_dice_cuando_se_leyo_toast_en_hora_de_california(self):
+        self.assertEqual(gusto_export.CLAVE_HORA_DE_LECTURA, self.CLAVE)
+        # El servidor de la nube va en UTC: las 22:12 son las 15:12 de California.
+        poner_el_reloj(datetime(2026, 9, 21, 22, 12, 33, 250000, tzinfo=timezone.utc),
+                       self.addCleanup)
+        resultado = self.generar()
+        self.assertEqual(resultado[self.CLAVE].isoformat(), "2026-09-21T15:12:33-07:00")
+        self.assertEqual(resultado["diagnostico"][self.CLAVE], "2026-09-21T15:12:33-07:00")
+
+    def test_es_la_hora_de_antes_de_leer_toast(self):
+        """Lo que se corrija en Toast despues de esa hora puede no venir en el
+        archivo; lo de antes viene seguro. Con la hora de DESPUES de leer, un
+        cambio hecho a media lectura quedaria como si ya viniera."""
+        antes = en_california(2026, 9, 21, 15, 12)
+        despues = en_california(2026, 9, 21, 15, 14)
+        ahora = [antes]
+        poner_el_reloj(lambda: ahora[0], self.addCleanup)
+        leer = toast_falso.ClienteFalso.get_time_entries_by_business_date
+
+        def leer_tarda_dos_minutos(cliente, *argumentos):
+            ahora[0] = despues
+            return leer(cliente, *argumentos)
+        self.addCleanup(setattr, toast_falso.ClienteFalso,
+                        "get_time_entries_by_business_date", leer)
+        toast_falso.ClienteFalso.get_time_entries_by_business_date = leer_tarda_dos_minutos
+
+        resultado = self.generar()
+        self.assertEqual(ahora[0], despues, "la prueba no llego a leer Toast")
+        self.assertEqual(resultado[self.CLAVE], antes)
+
+    def test_el_nombre_de_descarga_lleva_la_hora_y_el_archivo_temporal_no(self):
+        marca = "20261114_20261127"
+        con_hora = "gusto_import_bonita_20261114_20261127_generado_20261130_1512.csv"
+        self.assertEqual(gusto_export.nombre_de_descarga(
+            BONITA, marca, en_california(2026, 11, 30, 15, 12)), con_hora)
+        # Como texto y en UTC, que es como queda guardada: sigue siendo la
+        # hora de California la que va en el nombre.
+        self.assertEqual(gusto_export.nombre_de_descarga(
+            BONITA, marca, "2026-11-30T23:12:00+00:00"), con_hora)
+        self.assertEqual(gusto_export.nombre_de_descarga(BONITA, marca),
+                         "gusto_import_bonita_20261114_20261127.csv",
+                         "sin hora de lectura, el nombre de siempre")
+
+        poner_el_reloj(en_california(2026, 9, 21, 15, 12), self.addCleanup)
+        resultado = self.generar()
+        # El archivo que revisan los tests conserva su nombre.
+        self.assertEqual(os.path.basename(self.escritos["csv"][GASLAMP]),
+                         "gusto_import_gaslamp_20260905_20260918.csv")
+        self.assertEqual(
+            gusto_export.nombre_de_descarga(GASLAMP, self.escritos["marca"],
+                                            resultado[self.CLAVE]),
+            "gusto_import_gaslamp_20260905_20260918_generado_20260921_1512.csv")
+
+    def test_dentro_del_csv_de_gusto_no_se_agrega_nada(self):
+        """Gusto rechaza un archivo con columnas o renglones que no espera."""
+        poner_el_reloj(en_california(2026, 9, 21, 15, 12), self.addCleanup)
+        resultado = self.generar()
+        with open(self.escritos["csv"][GASLAMP], encoding="utf-8", newline="") as handle:
+            texto = handle.read()
+        renglones = texto.splitlines()
+        self.assertEqual(renglones[0], self.ENCABEZADO_DE_GUSTO)
+        self.assertEqual(renglones[1:],
+                         ["Prueba,Ana,Taquero (Primary),g00001,8.00,,,,,,,,,,,,"])
+        self.assertEqual(texto, gusto_export.csv_de_gusto(resultado["by_company"][GASLAMP]))
+
+    def test_la_pantalla_lo_dice_junto_al_veredicto(self):
+        """El letrero de arriba lo lleva en sus tres formas: rojo, amarillo y verde."""
+        app = de_app("texto_de_lectura", "texto_del_veredicto", "fuera_del_archivo",
+                     "cuantos")
+        lectura = app["texto_de_lectura"](en_california(2026, 11, 30, 15, 12))
+        self.assertIn("Toast leido el lunes 30 de nov a las 15:12, hora de California",
+                      lectura)
+        self.assertTrue(lectura.endswith(
+            "lo que se corrija en Toast despues de esa hora no viene en estos "
+            "archivos."), lectura)
+        retenido = [fila_de_prueba("Nueva, Lola", 10.0, 8.0, 2.0, 0.0, toast_guid="e1")]
+        for nivel, argumentos in (("error", (True, False, 0, [])),
+                                  ("warning", (False, True, 2, [])),
+                                  ("warning", (False, True, 1, retenido)),
+                                  ("success", (False, True, 0, []))):
+            with self.subTest(nivel=nivel, retenidos=len(argumentos[3])):
+                obtenido, texto = app["texto_del_veredicto"](
+                    "14 nov – 27 nov 2026", *argumentos, lectura=lectura)
+                self.assertEqual(obtenido, nivel)
+                self.assertTrue(texto.endswith(lectura), texto)
+        self.assertEqual(app["texto_de_lectura"](None), "",
+                         "un resultado sin hora no inventa una")
+
+    def test_el_diagnostico_tambien_la_trae(self):
+        poner_el_reloj(en_california(2026, 9, 21, 15, 12), self.addCleanup)
+        texto = gusto_export.formatear_diagnostico(self.generar(), self.INICIO, self.FIN)
+        self.assertIn("Toast leido el lunes 21 de sep a las 15:12, hora de California",
+                      texto.split("CONFIGURACION")[0])
+
+
+class TestTurnosTocadosDespuesDelCierre(ConEscenario):
+    """Los turnos del periodo que alguien creo o edito en Toast ya cerrado el periodo.
+
+    Paso de verdad: el periodo cerro un viernes y el sabado, entre las 12:00 y
+    las 18:59, se crearon o editaron 24 turnos de 12 personas. Un archivo
+    generado antes de esa hora ya no coincidia con Toast y nada lo decia.
+    El periodo de estas pruebas termina el viernes 18 de septiembre: cierra el
+    sabado 19 a las 4:00 a.m. de California.
+    """
+
+    TIPO = "turnos_tocados_despues_del_cierre"
+
+    def setUp(self):
+        super().setUp()
+        self.ana = self.esc.empleado("Gaslamp Quarter", "Prueba", "Ana", gusto_id="g00001")
+        self.beto = self.esc.empleado("Gaslamp Quarter", "Ejemplo", "Beto", gusto_id="g00002")
+        self.ciro = self.esc.empleado("National City", "Muestra", "Ciro", gusto_id="n00001")
+
+    def turno(self, quien, dia, **fechas):
+        return self.esc.turno(quien, dia, horas=8.0, con_meal=True, **fechas)
+
+    def tocados(self, resultado) -> list:
+        return [(t["nombre"], t["dia"], t["horas"], t["que"], t["tocado_en"])
+                for t in resultado[self.TIPO]]
+
+    def avisos(self, resultado) -> list:
+        return [a for a in resultado["avisos"] if a["tipo"] == self.TIPO]
+
+    def con_cambios_del_sabado(self):
+        # A tiempo: creado al entrar y cerrado esa misma noche.
+        self.turno(self.ana, "2026-09-07", creado=en_california(2026, 9, 7, 9, 0),
+                   modificado=en_california(2026, 9, 7, 17, 5))
+        # Capturados a mano el sabado, ya cerrado el periodo.
+        self.turno(self.ana, "2026-09-16", creado=en_california(2026, 9, 19, 12, 10),
+                   modificado=en_california(2026, 9, 19, 12, 10))
+        self.turno(self.ana, "2026-09-17", creado=en_california(2026, 9, 19, 12, 15))
+        # Creado a tiempo y corregido el sabado en la tarde.
+        self.turno(self.beto, "2026-09-10", creado=en_california(2026, 9, 10, 9, 0),
+                   modificado=en_california(2026, 9, 19, 18, 59))
+        # Sin fechas: Toast no siempre las manda.
+        self.turno(self.ciro, "2026-09-11")
+
+    def test_el_periodo_cierra_el_sabado_siguiente_a_las_cuatro(self):
+        self.assertEqual(toast_payroll.cierre_del_periodo(self.FIN),
+                         en_california(2026, 9, 19, 4, 0))
+        self.turno(self.ana, "2026-09-07")
+        self.assertEqual(self.generar()["cierre_del_periodo"], "2026-09-19T04:00:00-07:00")
+
+    def test_avisa_cuantos_turnos_de_cuantas_personas_y_cuando_fue_el_ultimo(self):
+        self.con_cambios_del_sabado()
+        resultado = self.generar()
+        avisos = self.avisos(resultado)
+        self.assertEqual(len(avisos), 1)
+        aviso = avisos[0]
+        self.assertEqual(aviso["nivel"], "informativo")
+        for frase in ("Despues del cierre del periodo (sabado 19 de sep a las 04:00, "
+                      "hora de California)",
+                      "3 turno(s) de 2 persona(s)",
+                      "(2 creado(s) y 1 editado(s))",
+                      "el ultimo cambio fue el sabado 19 de sep a las 18:59",
+                      "Este archivo YA trae esos cambios: usa este.",
+                      "Un archivo de este periodo generado antes de esa hora ya no "
+                      "coincide con Toast y habria que volver a generarlo: si tienes "
+                      "uno asi, descartalo."):
+            with self.subTest(frase=frase):
+                self.assertIn(frase, aviso["texto"])
+        self.assertEqual(
+            (aviso["turnos"], aviso["personas"], aviso["creados"], aviso["editados"],
+             aviso["ultimo_cambio"], aviso["cierre"]),
+            (3, 2, 2, 1, "2026-09-19T18:59:00-07:00", "2026-09-19T04:00:00-07:00"))
+        self.assertEqual(resultado["problems"], [], "avisa; no detiene la nomina")
+        self.assertNotIn(aviso["texto"], resultado["revisar"])
+
+    def test_el_resultado_trae_la_lista_con_persona_dia_horas_y_que_paso(self):
+        self.con_cambios_del_sabado()
+        resultado = self.generar()
+        # El cambio mas reciente primero.
+        self.assertEqual(self.tocados(resultado), [
+            ("Ejemplo, Beto", "20260910", 8.0, "editado", "2026-09-19T18:59:00-07:00"),
+            ("Prueba, Ana", "20260917", 8.0, "creado", "2026-09-19T12:15:00-07:00"),
+            ("Prueba, Ana", "20260916", 8.0, "creado", "2026-09-19T12:10:00-07:00")])
+        primero = resultado[self.TIPO][0]
+        self.assertEqual((primero["sucursal"], primero["toast_guid"]),
+                         ("Gaslamp Quarter", self.beto))
+        self.assertEqual(
+            resultado["diagnostico"][self.TIPO],
+            {"turnos": 3, "personas": 2, "creados": 2, "editados": 1,
+             "ultimo_cambio": "2026-09-19T18:59:00-07:00"})
+
+    def test_la_salida_de_madrugada_del_viernes_no_cuenta(self):
+        """Quien cierra el viernes sale el sabado a la 1 a.m.: ese cambio es su
+        propia salida y es anterior al cierre. Cuenta lo POSTERIOR a las 4:00."""
+        entrada = en_california(2026, 9, 18, 17, 0)
+        self.turno(self.ana, "2026-09-18", creado=entrada,
+                   modificado=en_california(2026, 9, 19, 1, 30))
+        self.turno(self.beto, "2026-09-18", creado=entrada,
+                   modificado=en_california(2026, 9, 19, 4, 0, 0))
+        self.turno(self.ciro, "2026-09-18", creado=entrada,
+                   modificado=en_california(2026, 9, 19, 4, 0, 1))
+        resultado = self.generar()
+        self.assertEqual(self.tocados(resultado), [
+            ("Muestra, Ciro", "20260918", 8.0, "editado", "2026-09-19T04:00:01-07:00")])
+        self.assertIn("1 turno(s) de 1 persona(s)", self.avisos(resultado)[0]["texto"])
+
+    def test_un_turno_de_la_semana_anterior_no_es_del_periodo(self):
+        """La semana anterior se lee para medir el overtime, pero no se paga aqui."""
+        self.turno(self.ana, "2026-09-02", creado=en_california(2026, 9, 19, 12, 0))
+        self.turno(self.ana, "2026-09-07", creado=en_california(2026, 9, 7, 9, 0))
+        resultado = self.generar()
+        self.assertEqual(resultado[self.TIPO], [])
+        self.assertEqual(self.avisos(resultado), [])
+
+    def test_sin_cambios_despues_del_cierre_no_hay_aviso(self):
+        self.turno(self.ana, "2026-09-07", creado=en_california(2026, 9, 7, 9, 0),
+                   modificado=en_california(2026, 9, 18, 23, 0))
+        resultado = self.generar()
+        self.assertEqual(resultado[self.TIPO], [])
+        self.assertEqual(self.avisos(resultado), [])
+        self.assertNotIn("TURNOS TOCADOS", gusto_export.formatear_diagnostico(
+            resultado, self.INICIO, self.FIN))
+
+    def test_una_fecha_que_no_se_entiende_no_detiene_la_nomina(self):
+        turno = self.turno(self.ana, "2026-09-07")
+        turno["createdDate"] = "esto no es una fecha"
+        turno["modifiedDate"] = 20260919
+        self.turno(self.beto, "2026-09-08", creado=en_california(2026, 9, 19, 12, 0))
+        resultado = self.generar()
+        self.assertEqual([t[0] for t in self.tocados(resultado)], ["Ejemplo, Beto"])
+        self.assertEqual([a["texto"] for a in resultado["avisos"]
+                          if a["tipo"] == "explicacion_incompleta"], [])
+        self.assertEqual(toast_falso.horas_escritas(resultado), 16.0)
+
+    def test_no_cambia_lo_que_va_al_csv(self):
+        self.con_cambios_del_sabado()
+        con_fechas = self.generar()["by_company"]
+        self.assertEqual(sum(len(filas) for filas in con_fechas.values()), 3)
+        for turnos in self.esc._turnos.values():
+            for turno in turnos:
+                turno.pop("createdDate", None)
+                turno.pop("modifiedDate", None)
+        self.assertEqual(self.generar()["by_company"], con_fechas)
+
+    def test_la_tabla_de_la_pantalla_y_el_diagnostico(self):
+        self.con_cambios_del_sabado()
+        resultado = self.generar()
+        tabla = de_app("COLUMNAS_DE_TOCADOS", "marco_tocados")["marco_tocados"](
+            resultado[self.TIPO])
+        self.assertEqual(list(tabla.columns), ["Persona", "Sucursal", "Dia del turno",
+                                               "Horas", "Que paso", "Cuando"])
+        self.assertEqual(montos(tabla), [
+            ("Ejemplo, Beto", "Gaslamp Quarter", "jueves 10 de sep", "8.00",
+             "Se edito despues del cierre", "sabado 19 de sep a las 18:59"),
+            ("Prueba, Ana", "Gaslamp Quarter", "jueves 17 de sep", "8.00",
+             "Se creo despues del cierre", "sabado 19 de sep a las 12:15"),
+            ("Prueba, Ana", "Gaslamp Quarter", "miercoles 16 de sep", "8.00",
+             "Se creo despues del cierre", "sabado 19 de sep a las 12:10")])
+        texto = gusto_export.formatear_diagnostico(resultado, self.INICIO, self.FIN)
+        self.assertIn("TURNOS TOCADOS EN TOAST DESPUES DEL CIERRE (3)", texto)
+        self.assertIn("3 turno(s) de 2 persona(s): 2 creado(s) y 1 editado(s) "
+                      "despues del cierre", texto)
+        self.assertRegex(texto, r"ultimo cambio\s+sabado 19 de sep a las 18:59")
+        seccion = texto.split("TURNOS TOCADOS EN TOAST")[1].split("\n\n")[0]
+        self.assertNotIn("Beto", seccion, "esa parte del diagnostico va sin nombres")
+
+
+# Cuatro casos medidos en una nomina real, sin nombres. De cada persona, las
+# horas por dia de negocio de sabado a viernes: la semana anterior al periodo
+# (None si no hace falta) y las dos del periodo. Los dias de 0.02 a 0.06 h
+# son checadas de uno a cuatro minutos.
+CASOS_MEDIDOS = {
+    "J": ([10.87, 9.37, 3.92, 8.68, 0, 0, 6.52],
+          [5.90, 9.08, 5.75, 5.94, 6.25, 0.02, 11.86],
+          [8.81, 5.53, 5.65, 5.96, 10.64, 0.02, 5.94]),
+    "K": ([7.07, 6.99, 7.12, 0.62, 0, 6.06, 6.86],
+          [7.94, 5.93, 6.57, 0.03, 5.90, 6.14, 5.43],
+          [7.34, 7.05, 6.10, 0.06, 6.69, 0, 12.90]),
+    # Siete dias de trabajo de verdad en la primera semana.
+    "S": (None,
+          [9.44, 6.72, 3.60, 11.17, 7.33, 6.96, 10.04],
+          [8.03, 0, 0, 13.14, 9.27, 10.46, 7.61]),
+    "F": (None,
+          [2.91, 0, 0, 0, 0, 0, 0],
+          [9.43, 10.88, 13.48, 0, 0, 11.89, 9.19]),
+}
+# Lo que se midio: (regular, overtime) de Toast y (regular, overtime, doble)
+# de la herramienta, que es lo que va en el archivo.
+REPARTO_MEDIDO = {
+    "J": ((78.96, 8.39), (65.02, 18.47, 3.86)),
+    "K": ((73.18, 4.90), (67.75, 9.43, 0.90)),
+    "S": ((79.61, 24.16), (79.61, 20.98, 3.18)),
+    "F": ((42.91, 14.87), (42.91, 13.39, 1.48)),
+}
+SABADO_ANTERIOR = "2026-08-29"
+
+
+class ConLosCasosMedidos(ConEscenario):
+    """Los cuatro casos, mas alguien con un horario sin nada especial."""
+
+    def setUp(self):
+        super().setUp()
+        self.guid = {}
+        for n, (letra, semanas) in enumerate(CASOS_MEDIDOS.items(), start=1):
+            self.guid[letra] = self.esc.empleado(
+                "Gaslamp Quarter", f"Caso{letra}", "Persona", gusto_id=f"g{n:05d}")
+            for sabado, horas in zip((SABADO_ANTERIOR, SEMANA_1[0], SEMANA_2[0]), semanas):
+                if horas:
+                    self.esc.semana(self.guid[letra], sabado, horas)
+        # Cinco dias de 9 h: una de overtime por dia, igual en Toast.
+        normal = self.esc.empleado("Gaslamp Quarter", "Normal", "Persona",
+                                   gusto_id="g00009")
+        self.esc.semana(normal, SEMANA_1[0], [9.0] * 5 + [0, 0])
+        self.resultado = self.generar()
+        self.entrada = {e["nombre"].split(",")[0].removeprefix("Caso"): e
+                        for e in self.resultado["reparto_distinto"]}
+
+    def avisos_de(self, tipo):
+        return [a for a in self.resultado["avisos"] if a["tipo"] == tipo]
+
+
+class TestElRepartoContraToast(ConLosCasosMedidos):
+    """Persona por persona, por que su reparto no es el de Toast.
+
+    ca_overtime aplica dos reglas de California que Toast no aplica: el
+    septimo dia seguido de la semana laboral y el doble arriba de 12 h en un
+    dia. Quien corre la nomina comparo columna por columna contra Toast y lo
+    leyo como "horas mal calculadas".
+    """
+
+    def test_salen_los_cuatro_casos_con_el_reparto_de_cada_lado(self):
+        self.assertEqual(sorted(self.entrada), ["F", "J", "K", "S"],
+                         "quien reparte igual que Toast no entra a la lista")
+        for letra, (de_toast, nuestro) in REPARTO_MEDIDO.items():
+            entrada = self.entrada[letra]
+            with self.subTest(caso=letra):
+                self.assertEqual(
+                    (entrada["toast"]["regular"], entrada["toast"]["overtime"]), de_toast)
+                self.assertEqual(
+                    tuple(entrada["herramienta"][c] for c in ("regular", "overtime", "doble")),
+                    nuestro)
+                self.assertEqual((entrada["empresa"], entrada["sucursal"],
+                                  entrada["toast_guid"], entrada["donde"]),
+                                 (GASLAMP, "Gaslamp Quarter", self.guid[letra], "archivo"))
+
+    def test_el_total_de_horas_de_cada_persona_es_el_de_toast(self):
+        for letra, entrada in self.entrada.items():
+            with self.subTest(caso=letra):
+                self.assertAlmostEqual(sum(entrada["toast"].values()),
+                                       sum(entrada["herramienta"].values()), places=2)
+                self.assertAlmostEqual(entrada["horas"],
+                                       sum(entrada["toast"].values()), places=2)
+
+    def test_los_motivos_dicen_el_dia_la_regla_y_cuantas_horas_cambian(self):
+        septimo, doce = ca_overtime.RULE_SEVENTH_DAY, ca_overtime.RULE_DAILY_DOUBLE
+        self.assertEqual((septimo, doce), ("7mo dia consecutivo", "diaria >12h"))
+
+        def motivos(letra):
+            return [(m["dia"], m["regla"], m["horas"], m["de"], m["a"])
+                    for m in self.entrada[letra]["motivos"]]
+
+        self.assertEqual(motivos("K"), [
+            ("20260911", septimo, 5.43, "regular", "overtime"),
+            ("20260918", doce, 0.90, "overtime", "doble")])
+        self.assertEqual(motivos("J"), [
+            ("20260911", septimo, 8.00, "regular", "overtime"),
+            ("20260911", septimo, 3.86, "overtime", "doble"),
+            ("20260918", septimo, 5.94, "regular", "overtime")])
+        # Siete dias de trabajo real: la semana ya pasaba de 40 h rectas, asi
+        # que el septimo dia no saca nada de regular; solo sube a doble lo que
+        # pasa de 8 h ese dia.
+        self.assertEqual(motivos("S"), [
+            ("20260911", septimo, 2.04, "overtime", "doble"),
+            ("20260915", doce, 1.14, "overtime", "doble")])
+        self.assertEqual(motivos("F"), [("20260914", doce, 1.48, "overtime", "doble")])
+        # La checada de la que depende el septimo dia va con su motivo.
+        self.assertEqual(self.entrada["K"]["motivos"][0]["checadas"],
+                         [{"dia": "20260908", "minutos": 1.8}])
+        self.assertEqual(self.entrada["S"]["motivos"][0]["checadas"], [])
+
+    def test_lo_movido_explica_la_diferencia_completa(self):
+        for letra, entrada in self.entrada.items():
+            esperado = dict(entrada["toast"], doble=0.0)
+            for motivo in entrada["motivos"]:
+                esperado[motivo["de"]] -= motivo["horas"]
+                esperado[motivo["a"]] += motivo["horas"]
+            with self.subTest(caso=letra):
+                for columna in ("regular", "overtime", "doble"):
+                    self.assertAlmostEqual(esperado[columna],
+                                           entrada["herramienta"][columna], places=2)
+                self.assertTrue(entrada["explicado"])
+                self.assertEqual(entrada["residuo"],
+                                 {"regular": 0.0, "overtime": 0.0, "doble": 0.0})
+                self.assertNotIn("SIN EXPLICAR", entrada["por_que"])
+
+    def test_el_archivo_trae_exactamente_esas_horas(self):
+        """La explicacion es del archivo: los numeros de la lista son los que
+        quedaron escritos en el CSV, y los del CSV son los de siempre."""
+        escrito = {f["last_name"].removeprefix("Caso"):
+                   (f["regular_hours"], f["overtime_hours"], f["double_overtime_hours"])
+                   for f in self.leer_csv(self.escritos["csv"][GASLAMP])}
+        self.assertEqual(escrito, {
+            "J": ("65.02", "18.47", "3.86"), "K": ("67.75", "9.43", "0.90"),
+            "S": ("79.61", "20.98", "3.18"), "F": ("42.91", "13.39", "1.48"),
+            "Normal": ("40.00", "5.00", "")})
+        for letra, entrada in self.entrada.items():
+            with self.subTest(caso=letra):
+                self.assertEqual(
+                    tuple(f"{entrada['archivo'][c]:.2f}"
+                          for c in ("regular", "overtime", "doble")), escrito[letra])
+
+    def test_el_por_que_se_dice_en_palabras(self):
+        self.assertEqual(
+            self.entrada["K"]["por_que"],
+            "Viernes 11 de sep: fue su septimo dia seguido de trabajo en la semana, "
+            "contando la checada de 2 min del martes 8 de sep, asi que 5.43 h pasan "
+            "de regular a overtime. Eso depende de esa checada: hay que decidir que "
+            "fue, en \"Antes de subir\". Viernes 18 de sep: trabajo mas de 12 horas "
+            "ese dia, asi que 0.90 h pasan de overtime a doble.")
+        self.assertEqual(
+            self.entrada["S"]["por_que"],
+            "Viernes 11 de sep: fue su septimo dia seguido de trabajo en la semana, "
+            "asi que 2.04 h pasan de overtime a doble. Martes 15 de sep: trabajo mas "
+            "de 12 horas ese dia, asi que 1.14 h pasan de overtime a doble.")
+        self.assertIn("8.00 h pasan de regular a overtime y 3.86 h de overtime a doble",
+                      self.entrada["J"]["por_que"])
+
+    def test_explicar_no_dejo_nada_a_medias(self):
+        self.assertEqual(self.avisos_de("explicacion_incompleta"), [])
+        self.assertEqual(self.resultado["problems"], [])
+
+    def test_el_diagnostico_de_texto_tambien_lo_trae(self):
+        texto = gusto_export.formatear_diagnostico(self.resultado, self.INICIO, self.FIN)
+        self.assertIn("REPARTO DISTINTO AL DE TOAST (4)   el total de horas de cada "
+                      "persona es el de Toast; cambia en que columna caen", texto)
+        seccion = texto.split("REPARTO DISTINTO AL DE TOAST")[1].split("\n\n")[0]
+        self.assertRegex(
+            seccion, r"Gaslamp Quarter\s+Toast reg\s+73\.18\s+OT\s+4\.90\s+->\s+"
+                     r"reg\s+67\.75\s+OT\s+9\.43\s+DT\s+0\.90\s+va en el archivo")
+        self.assertRegex(
+            seccion, r"viernes 11 de sep\s+7mo dia consecutivo\s+5\.43 h de regular a "
+                     r"overtime\s+\(la checada de 2 min del martes 8 de sep\)")
+        self.assertRegex(
+            seccion, r"lunes 14 de sep\s+diaria >12h\s+1\.48 h de overtime a doble")
+        self.assertNotIn("Caso", seccion, "esa parte del diagnostico va sin nombres")
+        self.assertNotIn("SIN EXPLICAR", seccion)
+
+    def test_la_linea_de_comandos_tambien_lo_dice(self):
+        with self.esc.configuracion() as cliente:
+            self.addCleanup(setattr, gusto_export, "ToastClient", gusto_export.ToastClient)
+            gusto_export.ToastClient = type(
+                "ToastDeMentiras", (), {"from_env": staticmethod(lambda: cliente)})
+            self.addCleanup(setattr, sys, "argv", sys.argv)
+            sys.argv = ["gusto_export.py", "--start", "2026-09-05",
+                        "--end", "2026-09-18", "--out-dir", self.carpeta]
+            poner_el_reloj(en_california(2026, 9, 21, 15, 12), self.addCleanup)
+            salida = io.StringIO()
+            with contextlib.redirect_stdout(salida):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    gusto_export.main()
+        dicho = salida.getvalue()
+        self.assertIn("Toast leido el lunes 21 de sep a las 15:12, hora de California",
+                      dicho)
+        self.assertIn("4 persona(s) traen horas en otra columna que en Toast", dicho)
+        self.assertRegex(dicho, r"CasoK, Persona\s+Toast reg\s+73\.18 OT\s+4\.90\s+->\s+"
+                                r"reg\s+67\.75 OT\s+9\.43 DT\s+0\.90")
+
+    def test_la_tabla_de_la_pantalla(self):
+        """La tabla, armada por la funcion real de app.py."""
+        app = de_app("NOMBRE_EMPRESA", "COLUMNAS_DEL_REPARTO", "marco_reparto",
+                     "TEXTO_DEL_REPARTO")
+        tabla = app["marco_reparto"](self.resultado["reparto_distinto"])
+        self.assertEqual(list(tabla.columns),
+                         ["Persona", "Empresa", "Toast regular", "Toast overtime",
+                          "Archivo regular", "Archivo overtime", "Archivo doble",
+                          "Por que"])
+        self.assertEqual(
+            [fila[:7] for fila in montos(tabla)],
+            [("CasoF, Persona", "Gaslamp", "42.91", "14.87", "42.91", "13.39", "1.48"),
+             ("CasoJ, Persona", "Gaslamp", "78.96", "8.39", "65.02", "18.47", "3.86"),
+             ("CasoK, Persona", "Gaslamp", "73.18", "4.90", "67.75", "9.43", "0.90"),
+             ("CasoS, Persona", "Gaslamp", "79.61", "24.16", "79.61", "20.98", "3.18")])
+        self.assertEqual(list(tabla["Por que"]),
+                         [e["por_que"] for e in self.resultado["reparto_distinto"]])
+        # La frase de arriba de la tabla: el total no cambia, cambia la columna.
+        self.assertIn("**total de horas de cada persona es el mismo que en Toast**",
+                      app["TEXTO_DEL_REPARTO"])
+        self.assertIn("en que columna caen", app["TEXTO_DEL_REPARTO"])
+        self.assertIn("septimo dia seguido", app["TEXTO_DEL_REPARTO"])
+        self.assertIn("12 horas en un dia", app["TEXTO_DEL_REPARTO"])
+
+
+class TestElSeptimoDiaPorUnaChecada(ConLosCasosMedidos):
+    """Cuando el septimo dia existe por una checada de minutos, se pregunta.
+
+    Medido: checadas de 36 a 108 segundos en el dia libre completaron la
+    semana de siete dias de dos personas y movieron de 5 a 14 horas de regular
+    a overtime. El motor sigue contando ese dia como trabajado: no adivina si
+    fue un error. Solo se le dice a quien corre la nomina, que es quien puede
+    saberlo.
+    """
+
+    TIPO = "septimo_dia_por_checada"
+
+    def test_sale_para_quien_depende_de_una_checada_y_solo_para_ellos(self):
+        self.assertEqual([a["nombre"] for a in self.avisos_de(self.TIPO)],
+                         ["CasoJ, Persona", "CasoK, Persona"],
+                         "con siete dias de trabajo real (S) no hay nada que preguntar")
+        for aviso in self.avisos_de(self.TIPO):
+            self.assertEqual((aviso["nivel"], aviso["grupo"]), ("accion", "turnos"))
+            self.assertIn(aviso["texto"], self.resultado["revisar"])
+
+    def test_dice_quien_que_checada_que_septimo_dia_cuantas_horas_y_que_hacer(self):
+        aviso = next(a for a in self.avisos_de(self.TIPO) if a["nombre"].startswith("CasoK"))
+        self.assertEqual(
+            aviso["texto"],
+            "CasoK, Persona (Gaslamp Quarter): con la checada de 2 min del martes 8 "
+            "de sep completa los siete dias de la semana, asi que el viernes 11 de "
+            "sep cuenta como su septimo dia seguido: 5.43 h pasan de regular a "
+            "overtime. No cambies estas horas a mano en Gusto para igualarlas a "
+            "Toast. Lo que hay que decidir es que fue esa checada: si fue un error "
+            "de marcaje, borrala en Toast y vuelve a generar (esas horas regresan a "
+            "su columna); si de verdad trabajo ese dia, el archivo esta bien asi.")
+        self.assertEqual(aviso["casos"], [{
+            "septimo_dia": "20260911",
+            "checadas": [{"dia": "20260908", "minutos": 1.8}],
+            "movimientos": [{"horas": 5.43, "de": "regular", "a": "overtime"}]}])
+        self.assertEqual((aviso["horas"], aviso["toast_guid"], aviso["sucursal"]),
+                         (5.43, self.guid["K"], "Gaslamp Quarter"))
+
+    def test_con_dos_semanas_asi_un_solo_aviso_dice_las_dos(self):
+        aviso = next(a for a in self.avisos_de(self.TIPO) if a["nombre"].startswith("CasoJ"))
+        for frase in ("con la checada de 1 min del jueves 10 de sep completa los siete "
+                      "dias de la semana, asi que el viernes 11 de sep cuenta como su "
+                      "septimo dia seguido: 8.00 h pasan de regular a overtime y 3.86 h "
+                      "de overtime a doble",
+                      "Ademas, con la checada de 1 min del jueves 17 de sep",
+                      "el viernes 18 de sep cuenta como su septimo dia seguido: 5.94 h "
+                      "pasan de regular a overtime",
+                      "No cambies estas horas a mano en Gusto para igualarlas a Toast.",
+                      "si fueron un error de marcaje, borralas en Toast y vuelve a "
+                      "generar (esas horas regresan a su columna)",
+                      "si de verdad trabajo esos dias, el archivo esta bien asi."):
+            with self.subTest(frase=frase):
+                self.assertIn(frase, aviso["texto"])
+        self.assertEqual(aviso["horas"], 17.8)
+
+    def test_el_motor_sigue_contando_ese_dia(self):
+        """Se explica y se avisa; lo que va al archivo no cambia. Con la
+        checada, las 5.43 h del viernes van como overtime; sin ella serian
+        regulares, y eso lo decide quien la borre en Toast, no la herramienta."""
+        fila = next(f for f in self.resultado["by_company"][GASLAMP]
+                    if f["last_name"] == "CasoK")
+        self.assertEqual((fila["regular_hours"], fila["overtime_hours"],
+                          fila["double_overtime_hours"]), ("67.75", "9.43", "0.90"))
+        del_martes = (toast_falso.GUIDS["Gaslamp Quarter"], "20260908")
+        self.esc._turnos[del_martes] = [
+            t for t in self.esc._turnos[del_martes]
+            if t["employeeReference"]["guid"] != self.guid["K"]]
+        sin_la_checada = self.generar()
+        fila = next(f for f in sin_la_checada["by_company"][GASLAMP]
+                    if f["last_name"] == "CasoK")
+        self.assertEqual((fila["regular_hours"], fila["overtime_hours"],
+                          fila["double_overtime_hours"]), ("73.15", "4.00", "0.90"))
+        self.assertEqual([a["nombre"] for a in sin_la_checada["avisos"]
+                          if a["tipo"] == self.TIPO], ["CasoJ, Persona"])
+
+
+class TestElLimiteDeUnaChecada(ConEscenario):
+    """Que cuenta como checada y cuando vale la pena preguntar."""
+
+    TIPO = "septimo_dia_por_checada"
+
+    def avisados(self, resultado) -> list:
+        return [a["nombre"] for a in resultado["avisos"] if a["tipo"] == self.TIPO]
+
+    def test_una_checada_es_menos_de_quince_minutos(self):
+        self.assertEqual(gusto_export.MINUTOS_DE_UNA_CHECADA_CORTA, 15)
+        catorce = self.esc.empleado("Gaslamp Quarter", "Catorce", "Ciro", gusto_id="g00001")
+        quince = self.esc.empleado("Gaslamp Quarter", "Quince", "Dino", gusto_id="g00002")
+        # Seis dias de 6 h y, el martes, 0.24 h (14.4 min) o 0.25 h (15 min).
+        self.esc.semana(catorce, SEMANA_1[0], [6, 6, 6, 0.24, 6, 6, 6])
+        self.esc.semana(quince, SEMANA_1[0], [6, 6, 6, 0.25, 6, 6, 6])
+        resultado = self.generar()
+        self.assertEqual(self.avisados(resultado), ["Catorce, Ciro"])
+        aviso = next(a for a in resultado["avisos"] if a["tipo"] == self.TIPO)
+        self.assertIn("la checada de 14 min del martes 8 de sep", aviso["texto"])
+        # A los dos se les explica el reparto; solo a uno se le pregunta.
+        por_que = {e["nombre"]: e["por_que"] for e in resultado["reparto_distinto"]}
+        self.assertEqual(sorted(por_que), ["Catorce, Ciro", "Quince, Dino"])
+        self.assertEqual(por_que["Quince, Dino"],
+                         "Viernes 11 de sep: fue su septimo dia seguido de trabajo en "
+                         "la semana, asi que 6.00 h pasan de regular a overtime.")
+
+    def test_una_checada_que_no_mueve_ninguna_hora_no_se_pregunta(self):
+        """Cinco dias de 8 h, una checada y un septimo dia de 5 h: esas 5 h ya
+        eran overtime por pasar de 40 en la semana. No hay nada que decidir."""
+        lleno = self.esc.empleado("Gaslamp Quarter", "Lleno", "Beto", gusto_id="g00001")
+        self.esc.semana(lleno, SEMANA_1[0], [8, 8, 8, 8, 8, 0.02, 5])
+        resultado = self.generar()
+        self.assertEqual(self.avisados(resultado), [])
+        self.assertEqual(resultado["reparto_distinto"], [])
+        fila = resultado["by_company"][GASLAMP][0]
+        self.assertEqual((fila["regular_hours"], fila["overtime_hours"]), ("40.00", "5.02"))
+
+    def test_una_checada_de_segundos_no_dice_cero_minutos(self):
+        medio = self.esc.empleado("Gaslamp Quarter", "Medio", "Lalo", gusto_id="g00001")
+        turnos = self.esc.semana(medio, SEMANA_1[0], [6, 6, 6, 0.01, 6, 6, 6])
+        turnos[3]["regularHours"] = 0.005        # 18 segundos
+        aviso = next(a for a in self.generar()["avisos"] if a["tipo"] == self.TIPO)
+        self.assertIn("la checada de menos de 1 min del martes 8 de sep", aviso["texto"])
+
+
+class TestElRepartoQueNoSeExplica(ConEscenario):
+    """Lo que difiere de Toast sin que lo explique una regla no se calla."""
+
+    def entradas(self, resultado) -> dict:
+        return {e["nombre"]: e for e in resultado["reparto_distinto"]}
+
+    def test_un_residuo_se_dice_con_claridad(self):
+        """Aqui Toast marca las 10 h de cada dia como regulares, que no es lo
+        que hace: es para ver que pasa el dia que algo no coincida."""
+        ana = self.esc.empleado("Gaslamp Quarter", "Prueba", "Ana", gusto_id="g00001")
+        for dia in SEMANA_1[:5]:
+            self.esc.turno(ana, dia, horas=10.0, con_meal=True)
+        resultado = self.generar()
+        entrada = self.entradas(resultado)["Prueba, Ana"]
+        self.assertFalse(entrada["explicado"])
+        self.assertEqual(entrada["residuo"],
+                         {"regular": -10.0, "overtime": 10.0, "doble": 0.0})
+        self.assertEqual(entrada["motivos"], [])
+        self.assertEqual(
+            entrada["por_que"],
+            "SIN EXPLICAR: 10.00 h estan como overtime en la herramienta y como "
+            "regulares en Toast, y no es por el septimo dia ni por las 12 horas. "
+            "Revisalo contra Toast y avisa a quien administra la herramienta.")
+        texto = gusto_export.formatear_diagnostico(resultado, self.INICIO, self.FIN)
+        self.assertIn("SIN EXPLICAR: 10.00 h estan como overtime en la herramienta y "
+                      "como regulares en Toast", texto)
+        # El archivo sale igual: explicar no cambia lo que se paga.
+        fila = resultado["by_company"][GASLAMP][0]
+        self.assertEqual((fila["regular_hours"], fila["overtime_hours"]), ("40.00", "10.00"))
+
+    def test_se_lista_lo_que_difiere_en_mas_de_dos_centesimos(self):
+        self.assertEqual(gusto_export.TOLERANCIA_DEL_REPARTO, 0.02)
+        dos = self.esc.empleado("Gaslamp Quarter", "Dos", "Fito", gusto_id="g00001")
+        tres = self.esc.empleado("Gaslamp Quarter", "Tres", "Gala", gusto_id="g00002")
+        self.esc.turno(dos, SEMANA_1[2], horas=8.02)     # Toast: todo regular
+        self.esc.turno(tres, SEMANA_1[2], horas=8.03)
+        entradas = self.entradas(self.generar())
+        self.assertEqual(sorted(entradas), ["Tres, Gala"])
+        self.assertEqual(entradas["Tres, Gala"]["residuo"],
+                         {"regular": -0.03, "overtime": 0.03, "doble": 0.0})
+
+    def test_quien_trae_horas_dobles_se_lista_aunque_sea_un_centesimo(self):
+        """Toast no tiene horas dobles: cualquiera que salga en el archivo es
+        una columna que en Toast no existe, por poco que sea."""
+        ana = self.esc.empleado("Gaslamp Quarter", "Prueba", "Ana", gusto_id="g00001")
+        self.esc.semana(ana, SEMANA_1[0], [12.01, 0, 0, 0, 0, 0, 0])
+        entrada = self.entradas(self.generar())["Prueba, Ana"]
+        self.assertEqual(entrada["toast"], {"regular": 8.0, "overtime": 4.01})
+        self.assertEqual(entrada["herramienta"],
+                         {"regular": 8.0, "overtime": 4.0, "doble": 0.01})
+        self.assertTrue(entrada["explicado"])
+
+    def test_lo_que_se_explica_es_lo_que_quedo_escrito_en_el_archivo(self):
+        """Para quien va en el archivo, Toast mas lo movido tiene que dar lo
+        que se escribio en el CSV. Si un dia la explicacion y el archivo no
+        coinciden, la entrada lo dice en vez de darlo por bueno."""
+        ana = self.esc.empleado("Gaslamp Quarter", "Prueba", "Ana", gusto_id="g00001")
+        self.esc.semana(ana, SEMANA_1[0], [13.0, 0, 0, 0, 0, 0, 0])
+        de_verdad = gusto_export.reparto_contra_toast
+
+        def explica_de_mas(*argumentos, **opciones):
+            # Como si la explicacion dijera que subieron a doble 2 h, y no 1.
+            entrada = de_verdad(*argumentos, **opciones)
+            entrada["movido"] = {"regular": 0.0, "overtime": -2.0, "doble": 2.0}
+            return entrada
+        self.addCleanup(setattr, gusto_export, "reparto_contra_toast", de_verdad)
+        gusto_export.reparto_contra_toast = explica_de_mas
+
+        entrada = self.entradas(self.generar())["Prueba, Ana"]
+        self.assertEqual(entrada["archivo"], {"regular": 8.0, "overtime": 4.0, "doble": 1.0})
+        self.assertFalse(entrada["explicado"])
+        self.assertEqual(entrada["residuo"],
+                         {"regular": 0.0, "overtime": 1.0, "doble": -1.0})
+        self.assertIn("SIN EXPLICAR: la diferencia con Toast que queda es de +0.00 h "
+                      "regulares, +1.00 h de overtime y -1.00 h dobles", entrada["por_que"])
+
+    def test_quien_se_paga_a_mano_trae_el_reparto_de_su_lista(self):
+        lola = self.esc.empleado("Gaslamp Quarter", "Nueva", "Lola", en_el_mapeo=False)
+        self.esc.semana(lola, SEMANA_1[0], [13.0, 0, 0, 0, 0, 0, 0])
+        resultado = self.generar()
+        entrada = self.entradas(resultado)["Nueva, Lola"]
+        self.assertEqual((entrada["donde"], entrada["archivo"], entrada["toast_guid"],
+                          entrada["horas_fuera_del_archivo"]), ("a_mano", None, lola, 13.0))
+        self.assertEqual(entrada["toast"], {"regular": 8.0, "overtime": 5.0})
+        self.assertEqual(entrada["herramienta"],
+                         {"regular": 8.0, "overtime": 4.0, "doble": 1.0})
+        fila = self.fila_de(resultado, "Nueva")
+        self.assertEqual({c: fila[c] for c in ("regular", "overtime", "doble")},
+                         entrada["herramienta"], "es el reparto de la lista de pago a mano")
+        self.assertTrue(entrada["explicado"])
+        # En la pantalla va en su propia tabla, con las columnas "A mano".
+        app = de_app("NOMBRE_EMPRESA", "COLUMNAS_DEL_REPARTO", "marco_reparto")
+        tabla = app["marco_reparto"]([entrada], "A mano")
+        self.assertEqual(list(tabla.columns)[4:7],
+                         ["A mano regular", "A mano overtime", "A mano doble"])
+        self.assertEqual(montos(tabla)[0][:7],
+                         ("Nueva, Lola", "Gaslamp", "8.00", "5.00", "8.00", "4.00", "1.00"))
+
+    def test_dos_registros_de_la_misma_persona_se_explican_aparte(self):
+        """Toast calcula cada registro por separado; la herramienta suma los de
+        una persona confirmada. Seis horas en cada sucursal el mismo dia son
+        doce: 8 regulares y 4 de overtime, repartidas entre las dos empresas."""
+        for sucursal, gusto_id in (("Gaslamp Quarter", "g00001"), ("National City", "n00001")):
+            guid = self.esc.empleado(sucursal, "Doble", "Dora", gusto_id=gusto_id,
+                                     person_key="dora", confirmada="si")
+            self.esc.turno(guid, SEMANA_1[2], horas=6.0)
+        entradas = self.generar()["reparto_distinto"]
+        self.assertEqual([e["empresa"] for e in entradas], [BONITA, GASLAMP])
+        for entrada in entradas:
+            with self.subTest(empresa=entrada["empresa"]):
+                self.assertEqual(entrada["toast"], {"regular": 6.0, "overtime": 0.0})
+                self.assertEqual(entrada["archivo"],
+                                 {"regular": 4.0, "overtime": 2.0, "doble": 0.0})
+                self.assertEqual(
+                    [(m["regla"], m["horas"], m["de"], m["a"]) for m in entrada["motivos"]],
+                    [(gusto_export.REGLA_VARIOS_REGISTROS, 2.0, "regular", "overtime")])
+                self.assertTrue(entrada["explicado"])
+                self.assertIn("Tiene mas de un registro de Toast", entrada["por_que"])
+
+    def test_si_la_explicacion_tropieza_la_nomina_sale_igual(self):
+        """La explicacion es un agregado: el dia de pago, un archivo sin
+        explicacion es mejor que ningun archivo."""
+        ana = self.esc.empleado("Gaslamp Quarter", "Prueba", "Ana", gusto_id="g00001")
+        self.esc.semana(ana, SEMANA_1[0], [13.0, 9.0, 0, 0, 0, 0, 0])
+        bien = self.generar()
+        self.assertEqual(len(bien["reparto_distinto"]), 1)
+
+        def tropieza(*_argumentos, **_opciones):
+            raise ZeroDivisionError("un dato que nadie previo")
+        self.addCleanup(setattr, gusto_export, "reparto_contra_toast",
+                        gusto_export.reparto_contra_toast)
+        gusto_export.reparto_contra_toast = tropieza
+        resultado = self.generar()
+        self.assertEqual(resultado["by_company"], bien["by_company"])
+        self.assertEqual(resultado["reparto_distinto"], [])
+        self.assertEqual(resultado["problems"], [])
+        avisos = [a for a in resultado["avisos"] if a["tipo"] == "explicacion_incompleta"]
+        self.assertEqual([a["nivel"] for a in avisos], ["informativo"])
+        self.assertIn("No se pudo armar la explicacion de por que el reparto de horas "
+                      "no es el de Toast", avisos[0]["texto"])
+        self.assertIn("Los archivos no cambian por esto", avisos[0]["texto"])
+        self.assertNotIn("Traceback", avisos[0]["texto"])
+
+
+PAGADO_DE_10_MIN = "0a094a4a-9df2-42cb-bc07-7c0fb12c05f9"
+PAGADO_DE_SIEMPRE = "6cc1e49a-1fe3-49de-8714-559d8cd46b8b"
+
+
+class TestElDescansoPagadoDeDiezMinutos(unittest.TestCase):
+    """El descanso pagado de 10 minutos de una sucursal no estaba en la lista.
+
+    Un tipo que no esta en ninguna lista se toma como descanso NO pagado, sin
+    decir nada. Solo afectaba a la jornada trabajada de un turno, que cuenta
+    cuando Toast le deja 0 horas pagables.
+    """
+
+    @staticmethod
+    def turno(horas_de_reloj, pagables, descanso=None):
+        entrada = datetime(2026, 9, 10, 16, 0, tzinfo=timezone.utc)
+        breaks = []
+        if descanso:
+            empieza = entrada + timedelta(hours=2)
+            breaks.append({
+                "guid": "b1", "breakType": {"guid": descanso},
+                "inDate": toast_falso.fecha_de_toast(empieza),
+                "outDate": toast_falso.fecha_de_toast(empieza + timedelta(minutes=10)),
+                "missed": False, "waived": False, "deleted": False})
+        return {
+            "guid": "t1", "businessDate": 20260910, "deleted": False,
+            "inDate": toast_falso.fecha_de_toast(entrada),
+            "outDate": toast_falso.fecha_de_toast(entrada + timedelta(hours=horas_de_reloj)),
+            "regularHours": pagables, "overtimeHours": 0.0, "hourlyWage": 18.0,
+            "breaks": breaks, "employeeReference": {"guid": "e1"},
+            "jobReference": {"guid": "j1"},
+        }
+
+    def test_esta_en_la_lista_de_descansos_pagados(self):
+        self.assertEqual(toast_payroll.PAID_REST_BREAK_TYPE_GUIDS,
+                         {PAGADO_DE_SIEMPRE, PAGADO_DE_10_MIN})
+        descanso = toast_payroll.normalize_meal_breaks(
+            self.turno(8.0, 8.0, PAGADO_DE_10_MIN))[0]
+        self.assertTrue(descanso["is_paid_rest"])
+        self.assertFalse(descanso["counts_as_meal"], "pagado, pero no es la comida")
+
+    def test_ya_no_se_descuenta_de_la_jornada_trabajada(self):
+        def jornada(tipo):
+            return toast_payroll.audit_time_entry(
+                self.turno(8.0, 8.0, tipo))["work_period_hours"]
+        self.assertEqual(jornada(PAGADO_DE_10_MIN), 8.0)
+        self.assertEqual(jornada(PAGADO_DE_SIEMPRE), 8.0)
+        self.assertAlmostEqual(jornada("un-tipo-que-nadie-conoce"), 8.0 - 10 / 60, places=3)
+
+    def test_las_violaciones_de_comida_se_deciden_igual_que_antes(self):
+        """El unico turno donde este descanso pesaba: cerrado, con 0 horas
+        pagables. Seis horas y cinco minutos de reloj con ese descanso de 10
+        daban 5.92 h para el disparador, sin violacion, y asi se queda: una hora
+        de prima que aparece por reclasificar un descanso la decide una persona."""
+        def violaciones(*turno):
+            return toast_payroll.audit_time_entry(self.turno(*turno))["violations"]
+        seis_y_cinco = 6 + 5 / 60
+        self.assertEqual(violaciones(seis_y_cinco, 0.0, PAGADO_DE_10_MIN), [])
+        self.assertEqual(violaciones(seis_y_cinco, 0.0), ["Missed Meal Break"],
+                         "sin el descanso, ese mismo turno si pasa de 6 h")
+        self.assertEqual(violaciones(seis_y_cinco, 0.0, "un-tipo-que-nadie-conoce"), [])
+        # Con horas pagables manda lo que Toast calculo, con o sin descanso.
+        self.assertEqual(violaciones(6.6, 6.5, PAGADO_DE_10_MIN), ["Missed Meal Break"])
+        self.assertEqual(violaciones(6.1, 5.9, PAGADO_DE_10_MIN), [])
+
+
+class TestTiposDeDescansoQueNadieConoce(ConEscenario):
+    """Un tipo de descanso que no esta en ninguna lista ya no pasa inadvertido."""
+
+    TIPO = "descanso_de_tipo_desconocido"
+
+    def setUp(self):
+        super().setUp()
+        self.ana = self.esc.empleado("Gaslamp Quarter", "Prueba", "Ana", gusto_id="g00001")
+        self.ciro = self.esc.empleado("National City", "Muestra", "Ciro", gusto_id="n00001")
+
+    def turno(self, quien, dia):
+        return self.esc.turno(quien, dia, horas=8.0, con_meal=True)
+
+    def avisos(self, resultado) -> list:
+        return [a for a in resultado["avisos"] if a["tipo"] == self.TIPO]
+
+    def test_avisa_cuantos_descansos_y_su_duracion_mediana(self):
+        for dia, minutos in zip(SEMANA_1[2:5], (10, 12, 20)):
+            self.esc.descanso(self.turno(self.ana, dia), "tipo-nuevo-de-prueba",
+                              minutos=minutos)
+        # Sin tipo y sin hora de salida, en la otra sucursal.
+        self.esc.descanso(self.turno(self.ciro, SEMANA_2[1]), None, minutos=None)
+        resultado = self.generar()
+        self.assertEqual(resultado["descansos_sin_clasificar"], [
+            {"sucursal": "Gaslamp Quarter", "tipo": "tipo-nuevo-de-prueba",
+             "descansos": 3, "minutos_mediana": 12.0},
+            {"sucursal": "National City", "tipo": "", "descansos": 1,
+             "minutos_mediana": None}])
+        avisos = self.avisos(resultado)
+        self.assertEqual([a["nivel"] for a in avisos], ["informativo", "informativo"])
+        self.assertEqual(
+            avisos[0]["texto"],
+            "Gaslamp Quarter: 3 descanso(s) de un tipo que la herramienta no conoce "
+            "(tipo tipo-nuevo-de-prueba), con duracion mediana de 12 min. No esta en "
+            "la lista de descansos de comida ni en la de descansos pagados, asi que "
+            "se toma como descanso NO pagado y no cuenta como comida. Avisa a quien "
+            "administra la herramienta para que lo clasifique.")
+        self.assertEqual((avisos[0]["tipo_de_descanso"], avisos[0]["descansos"],
+                          avisos[0]["minutos_mediana"]),
+                         ("tipo-nuevo-de-prueba", 3, 12.0))
+        self.assertIn("National City: 1 descanso(s) de un tipo que la herramienta no "
+                      "conoce (sin tipo), sin duracion registrada", avisos[1]["texto"])
+        self.assertEqual([a["texto"] for a in resultado["avisos"]
+                          if a["tipo"] == "explicacion_incompleta"], [])
+        self.assertEqual(resultado["diagnostico"]["descansos_sin_clasificar"],
+                         resultado["descansos_sin_clasificar"])
+        texto = gusto_export.formatear_diagnostico(resultado, self.INICIO, self.FIN)
+        self.assertIn("TIPOS DE DESCANSO SIN CLASIFICAR (2)", texto)
+        self.assertRegex(texto, r"Gaslamp Quarter\s+3 descanso\(s\)\s+mediana 12\.0 min"
+                                r"\s+tipo tipo-nuevo-de-prueba")
+
+    def test_los_tipos_que_si_conoce_no_avisan(self):
+        """La comida y los dos descansos pagados, incluido el de 10 minutos
+        que faltaba en la lista."""
+        turno = self.turno(self.ana, SEMANA_1[2])       # ya trae su comida
+        self.esc.descanso(turno, PAGADO_DE_SIEMPRE, minutos=10, a_las=1.0)
+        self.esc.descanso(turno, PAGADO_DE_10_MIN, minutos=10, a_las=6.0)
+        resultado = self.generar()
+        self.assertEqual(resultado["descansos_sin_clasificar"], [])
+        self.assertEqual(self.avisos(resultado), [])
+        self.assertNotIn("TIPOS DE DESCANSO SIN CLASIFICAR",
+                         gusto_export.formatear_diagnostico(resultado, self.INICIO, self.FIN))
+
+    def test_solo_cuenta_los_descansos_del_periodo(self):
+        self.esc.descanso(self.turno(self.ana, "2026-09-02"), "tipo-nuevo-de-prueba")
+        self.turno(self.ana, SEMANA_1[2])
+        resultado = self.generar()
+        self.assertEqual(resultado["descansos_sin_clasificar"], [])
+        self.assertEqual(self.avisos(resultado), [])
+
+    def test_no_cambia_lo_que_va_al_csv(self):
+        turnos = [self.turno(self.ana, dia) for dia in SEMANA_1[:6]]
+        sin_descansos = self.generar()["by_company"]
+        for turno in turnos:
+            self.esc.descanso(turno, "tipo-nuevo-de-prueba", minutos=10)
+            self.esc.descanso(turno, PAGADO_DE_10_MIN, minutos=10, a_las=6.0)
+        resultado = self.generar()
+        self.assertEqual(len(self.avisos(resultado)), 1)
+        self.assertEqual(resultado["by_company"], sin_descansos)
+        fila = resultado["by_company"][GASLAMP][0]
+        self.assertEqual((fila["regular_hours"], fila["overtime_hours"]), ("40.00", "8.00"))
+
+
+class TestLaPantallaExplicaElRepartoYElMomento(PantallaConToastFalso):
+    """app.py de verdad con un caso medido: lo que ve quien corre la nomina.
+
+    El reloj se pone en el lunes 21 de septiembre de 2026 a las 15:12 de
+    California: el ultimo periodo cerrado es del 5 al 18 de septiembre. La
+    persona del caso K entra al archivo; otra, nueva para la herramienta,
+    trabajo un dia de 13 h y se paga a mano.
+    """
+
+    REPORTE = (PantallaConToastFalso.ENCABEZADO_DEL_REPORTE
+               + "Persona CasoK,Taquero,78,0,100,0,0,100\n").encode()
+
+    @classmethod
+    def setUpClass(cls):
+        cls.preparar_streamlit()
+        poner_el_reloj(en_california(2026, 9, 21, 15, 12), cls.addClassCleanup)
+        esc = cls.esc = toast_falso.Escenario()
+        cls.addClassCleanup(esc.limpiar)
+        k = esc.empleado("Gaslamp Quarter", "CasoK", "Persona", gusto_id="g00001")
+        _anterior, semana_1, semana_2 = CASOS_MEDIDOS["K"]
+        esc.semana(k, SEMANA_1[0], semana_1)
+        turnos = esc.semana(k, SEMANA_2[0], semana_2)
+        # El sabado, ya cerrado el periodo, se capturo a mano el ultimo turno
+        # y se corrigio otro.
+        turnos[-1]["createdDate"] = toast_falso.fecha_de_toast(
+            en_california(2026, 9, 19, 12, 30))
+        turnos[0]["createdDate"] = toast_falso.fecha_de_toast(
+            en_california(2026, 9, 12, 9, 0))
+        turnos[0]["modifiedDate"] = toast_falso.fecha_de_toast(
+            en_california(2026, 9, 19, 18, 59))
+        lola = esc.empleado("Gaslamp Quarter", "Nueva", "Lola", en_el_mapeo=False)
+        esc.semana(lola, SEMANA_1[0], [13.0, 0, 0, 0, 0, 0, 0])
+        cls.abrir_y_generar(esc, cls.REPORTE)
+        cls.letrero = next(w.value for w in cls.at.warning if "###" in (w.value or ""))
+        cls.dicho = [m.value for m in cls.at.markdown]
+
+    def test_ofrece_el_periodo_que_ya_cerro_segun_la_hora_de_california(self):
+        self.assertEqual(self.at.session_state["periodo_csv"], "20260905_20260918")
+        cierra = {m.label: m.value for m in self.at.metric}
+        # En espanol, como el resto de la pantalla: decia "05 Sep 2026" y, en
+        # el selector, "cheque 04 Dec".
+        self.assertEqual((cierra["Arranca"], cierra["Cierra"], cierra["Cheque"]),
+                         ("5 sep 2026", "18 sep 2026", "25 sep 2026"))
+        self.assertEqual(self.at.selectbox[0].options[0],
+                         "5 sep al 18 sep 2026   ·   cheque 25 sep")
+        self.assertIn("Periodo 5 sep – 18 sep 2026.", self.letrero)
+        self.assertIn(
+            "El periodo en curso, del sabado 19 de sep al viernes 2 de oct, cierra el "
+            "sabado 3 de oct a las 04:00, hora de California. A partir de esa hora "
+            "aparece en esta lista.", [c.value for c in self.at.caption])
+        self.assertEqual([w.value for w in self.at.warning
+                          if "todavia no cierra" in (w.value or "")], [])
+
+    def test_el_letrero_dice_cuando_se_leyo_toast(self):
+        self.assertIn("Toast leido el lunes 21 de sep a las 15:12, hora de California",
+                      self.letrero)
+
+    def test_cada_archivo_se_baja_con_la_hora_en_el_nombre(self):
+        del_csv = [d for d in self.descargas if "⬇" in d["etiqueta"]]
+        self.assertEqual(
+            [d["nombre"] for d in del_csv],
+            ["gusto_import_gaslamp_20260905_20260918_generado_20260921_1512.csv"])
+        # El archivo que revisan los tests conserva su nombre, y lo que se
+        # baja es letra por letra ese archivo.
+        self.assertIn("gusto_import_gaslamp_20260905_20260918.csv",
+                      os.listdir(self.carpeta))
+        with open(os.path.join(self.carpeta, "gusto_import_gaslamp_20260905_20260918.csv"),
+                  encoding="utf-8", newline="") as handle:
+            self.assertEqual(del_csv[0]["contenido"], handle.read())
+        self.assertNotIn("generado", del_csv[0]["contenido"])
+
+    def test_el_registro_de_la_corrida_guarda_la_hora_de_lectura(self):
+        with open(os.path.join(self.carpeta, "corrida_20260905_20260918.json"),
+                  encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["toast_leido_en"],
+                             "2026-09-21T15:12:00-07:00")
+
+    def test_la_seccion_del_reparto_distinto_al_de_toast(self):
+        self.assertIn("#### Reparto distinto al de Toast", self.dicho)
+        frase = next(m for m in self.dicho if m.startswith("**2 personas**"))
+        self.assertIn("traen horas en otra columna que en Toast", frase)
+        self.assertIn("**No iguales estas horas a las de Toast a mano en Gusto**: el "
+                      "archivo esta bien asi.", frase)
+        self.assertIn("El **total de horas de cada persona es el mismo que en Toast**. "
+                      "Lo que cambia es **en que columna caen**", frase)
+        tablas = self.tablas_con("Toast regular")
+        self.assertEqual(len(tablas), 2, "una del archivo y otra de quien se paga a mano")
+        del_archivo, a_mano = tablas
+        self.assertEqual((len(del_archivo), len(a_mano)), (1, 1),
+                         "cada quien en su tabla, y solo en la suya")
+        self.assertEqual(list(del_archivo.columns),
+                         ["Persona", "Empresa", "Toast regular", "Toast overtime",
+                          "Archivo regular", "Archivo overtime", "Archivo doble",
+                          "Por que"])
+        self.assertEqual(montos(del_archivo)[0][:7],
+                         ("CasoK, Persona", "Gaslamp", "73.18", "4.90", "67.75", "9.43",
+                          "0.90"))
+        self.assertIn("contando la checada de 2 min del martes 8 de sep",
+                      del_archivo.iloc[0]["Por que"])
+        self.assertEqual(montos(a_mano)[0][:7],
+                         ("Nueva, Lola", "Gaslamp", "8.00", "5.00", "8.00", "4.00", "1.00"))
+        self.assertEqual(list(a_mano.columns)[4:7],
+                         ["A mano regular", "A mano overtime", "A mano doble"])
+        # Y completo, en texto, porque en la tabla se corta.
+        self.assertTrue(any(
+            m.startswith("- **CasoK, Persona** (Gaslamp): en Toast 73.18 regulares y "
+                         "4.90 de overtime; en el archivo 67.75 regulares, 9.43 de "
+                         "overtime y 0.90 dobles.") for m in self.dicho), self.dicho)
+        self.assertTrue(any(
+            m.startswith("- **Nueva, Lola** (Gaslamp): en Toast 8.00 regulares y 5.00 "
+                         "de overtime; en la lista de pago a mano 8.00 regulares, 4.00 "
+                         "de overtime y 1.00 dobles.") for m in self.dicho), self.dicho)
+        # Arriba de la segunda tabla dice que esa gente no va en el archivo.
+        self.assertIn(de_app("TEXTO_DEL_REPARTO_A_MANO")["TEXTO_DEL_REPARTO_A_MANO"],
+                      [c.value for c in self.at.caption])
+        abierto = {e.label: e.proto.expanded for e in self.at.expander}
+        self.assertTrue(abierto["La explicacion de cada persona, en texto"],
+                        "en la tabla el por que se corta: el texto completo va abierto")
+
+    def test_las_horas_del_archivo_son_las_de_la_tabla(self):
+        fila = self.at.session_state["resultado"]["by_company"][GASLAMP][0]
+        self.assertEqual((fila["regular_hours"], fila["overtime_hours"],
+                          fila["double_overtime_hours"]), ("67.75", "9.43", "0.90"))
+
+    def test_el_aviso_de_la_checada_sale_antes_de_subir(self):
+        avisos = [m for m in self.dicho
+                  if m.startswith("- CasoK, Persona (Gaslamp Quarter): con la checada "
+                                  "de 2 min del martes 8 de sep")]
+        self.assertEqual(len(avisos), 1, self.dicho)
+        self.assertIn("No cambies estas horas a mano en Gusto para igualarlas a Toast.",
+                      avisos[0])
+        self.assertIn("si fue un error de marcaje, borrala en Toast y vuelve a generar",
+                      avisos[0])
+        self.assertIn("#### Antes de subir", self.dicho)
+
+    def test_el_grupo_del_aviso_de_la_checada_abre_expandido(self):
+        """Pide una decision que mueve horas de columna: cerrado, junto a un
+        letrero que solo dice "revisa N cosas", se podia pasar por alto."""
+        abierto = {e.label: e.proto.expanded for e in self.at.expander}
+        de_turnos = [etiqueta for etiqueta in abierto
+                     if "Turnos con problemas de marcaje" in etiqueta]
+        self.assertEqual(len(de_turnos), 1, list(abierto))
+        self.assertTrue(abierto[de_turnos[0]], "el aviso de la checada salio plegado")
+        self.assertFalse(abierto["Como cuadran las cuentas"])
+
+    def test_dice_arriba_que_se_tocaron_turnos_despues_del_cierre(self):
+        avisos = [i.value for i in self.at.info
+                  if "Despues del cierre del periodo" in (i.value or "")]
+        self.assertEqual(len(avisos), 1)
+        self.assertIn("2 turno(s) de 1 persona(s) de este periodo (1 creado(s) y 1 "
+                      "editado(s)); el ultimo cambio fue el sabado 19 de sep a las "
+                      "18:59. Este archivo YA trae esos cambios: usa este.", avisos[0])
+        # No manda a generar otra vez a quien acaba de generar.
+        self.assertNotIn("hay que volver a generar", avisos[0])
+        etiquetas = [e.label for e in self.at.expander]
+        self.assertIn("Turnos tocados en Toast despues del cierre (2)", etiquetas)
+        tabla = self.tablas_con("Que paso")[0]
+        self.assertEqual(
+            [(f[0], f[2], f[4], f[5]) for f in montos(tabla)],
+            [("CasoK, Persona", "sabado 12 de sep", "Se edito despues del cierre",
+              "sabado 19 de sep a las 18:59"),
+             ("CasoK, Persona", "viernes 18 de sep", "Se creo despues del cierre",
+              "sabado 19 de sep a las 12:30")])
+        # Se dice una vez, arriba: no se repite entre los avisos informativos.
+        self.assertEqual([m for m in self.dicho
+                          if "Despues del cierre del periodo" in m], [])
+
+    def test_el_diagnostico_de_la_pantalla_trae_las_secciones_nuevas(self):
+        diagnostico = next(d["contenido"] for d in self.descargas
+                           if d["etiqueta"] == "Descargar el diagnostico")
+        for frase in ("Toast leido el lunes 21 de sep a las 15:12, hora de California",
+                      "REPARTO DISTINTO AL DE TOAST (2)",
+                      "TURNOS TOCADOS EN TOAST DESPUES DEL CIERRE (2)"):
+            with self.subTest(frase=frase):
+                self.assertIn(frase, diagnostico)
+
+
+# ── despues de la revision ──
+#
+# Tres revisores intentaron romper los cambios de arriba. Lo que encontraron y
+# se corrigio se prueba aqui, y tambien lo que ya funcionaba pero ninguna prueba
+# vigilaba: se podia quitar sin que nada fallara.
+
+class TestSiToastCambioConElMismoTotal(ConEscenario):
+    """El boton de los tests no da por bueno un archivo que Toast ya dejo atras.
+
+    El cuadre comparaba solo el total de horas por sucursal. Si un turno pasaba
+    de una persona a otra, o dos dias de 8 y 8 se corregian a 13 y 3, el total
+    era el mismo y decia "las horas coinciden con Toast" de un archivo que ya
+    le pagaba a quien no le tocaba. Y borrar una checada de segundos, que es
+    lo que el aviso del septimo dia manda hacer, mueve el total un centesimo:
+    lo que se pierde al guardarlo redondeado.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.ana = self.esc.empleado("Gaslamp Quarter", "Prueba", "Ana", gusto_id="g00001")
+        self.beto = self.esc.empleado("Gaslamp Quarter", "Ejemplo", "Beto",
+                                      gusto_id="g00002")
+        self.de_ana = [self.esc.turno(self.ana, dia, horas=8.0, con_meal=True)
+                       for dia in SEMANA_1[:5]]
+        self.de_beto = self.esc.turno(self.beto, SEMANA_1[0], horas=8.0, con_meal=True)
+
+    def horas_de(self, resultado, apellido):
+        fila = next(f for f in resultado["by_company"][GASLAMP]
+                    if f["last_name"] == apellido)
+        return (fila["regular_hours"], fila["overtime_hours"],
+                fila["double_overtime_hours"])
+
+    def cambio(self, cuadre):
+        self.assertFalse(cuadre["ok"], cuadre["mensaje"])
+        self.assertEqual(cuadre["estado"], "toast_cambio")
+        self.assertEqual(len(cuadre["cambios"]), 1, cuadre["cambios"])
+        return cuadre["cambios"][0]
+
+    def test_sin_cambios_cuadra_y_el_registro_guarda_la_huella(self):
+        self.generar()
+        cuadre = self.cuadre()
+        self.assertTrue(cuadre["ok"], cuadre["mensaje"])
+        with open(self.escritos["corrida"], encoding="utf-8") as handle:
+            de_gaslamp = json.load(handle)["toast"]["Gaslamp Quarter"]
+        self.assertEqual(de_gaslamp["turnos"], 6)
+        self.assertRegex(de_gaslamp["huella"], r"^[0-9a-f]{16}$")
+
+    def test_un_turno_que_pasa_a_otra_persona_con_el_mismo_total(self):
+        self.generar()
+        self.de_beto["employeeReference"] = {"guid": self.ana}
+        cuadre = self.cuadre()
+        self.assertEqual(self.cambio(cuadre), {
+            "sucursal": "Gaslamp Quarter", "al_generar": 48.0, "ahora": 48.0,
+            "turnos_al_generar": 6, "turnos_ahora": 6, "que": "los_mismos_totales"})
+        self.assertTrue(cuadre["mensaje"].startswith(
+            "En Toast se corrigieron turnos desde que generaste el archivo, aunque "
+            "el total de horas es el mismo o casi el mismo: vuelve a generar."),
+            cuadre["mensaje"])
+        self.assertIn("en Gaslamp Quarter hay las mismas 48.00 h en 6 turno(s), pero "
+                      "ya no son los mismos turnos: a alguno le cambiaron la persona, "
+                      "el dia, el puesto, las horas o los descansos", cuadre["mensaje"])
+        for frase in ("Las horas de Toast cambiaron", "coinciden con Toast",
+                      "sin explicar"):
+            self.assertNotIn(frase, cuadre["mensaje"])
+
+    def test_dos_dias_que_se_corrigen_con_el_mismo_total(self):
+        """De 8 y 8 a 13 y 3: las mismas 16 h, y otro archivo."""
+        antes = self.generar()
+        self.de_ana[0]["regularHours"], self.de_ana[1]["regularHours"] = 13.0, 3.0
+        self.assertEqual(self.cambio(self.cuadre())["que"], "los_mismos_totales")
+        self.assertEqual(self.horas_de(antes, "Prueba"), ("40.00", "", ""))
+        self.assertEqual(self.horas_de(self.generar(), "Prueba"),
+                         ("35.00", "4.00", "1.00"),
+                         "el archivo que saldria al volver a generar es otro")
+
+    def test_borrar_una_checada_de_segundos_tambien_es_un_cambio(self):
+        """El flujo que pide el aviso del septimo dia: borrarla en Toast."""
+        cata = self.esc.empleado("Gaslamp Quarter", "Checada", "Cata", gusto_id="g00003")
+        turnos = self.esc.semana(cata, SEMANA_1[0],
+                                 [7.94, 5.93, 6.57, 0.01, 5.90, 6.14, 5.43])
+        con_la_checada = self.generar()
+        self.assertEqual(self.horas_de(con_la_checada, "Checada"),
+                         ("32.49", "5.43", ""))
+        turnos[3]["deleted"] = True
+        cuadre = self.cuadre()
+        cambio = self.cambio(cuadre)
+        self.assertEqual((cambio["que"], cambio["turnos_al_generar"],
+                          cambio["turnos_ahora"]), ("turnos", 13, 12))
+        self.assertLessEqual(abs(cambio["ahora"] - cambio["al_generar"]),
+                             gusto_export.TOLERANCIA_DE_LECTURA,
+                             "el total solo no lo delata: por eso se cuentan los turnos")
+        self.assertIn("en Gaslamp Quarter habia 13 turno(s) al generar y ahora hay 12, "
+                      "aunque el total de horas es casi el mismo (85.92 h y 85.91 h)",
+                      cuadre["mensaje"])
+        # El archivo que se quedo en pantalla pagaba 5.43 h a 1.5x que ya no tocan.
+        self.assertEqual(self.horas_de(self.generar(), "Checada"), ("37.91", "", ""))
+        self.assertTrue(self.cuadre()["ok"], "con el archivo nuevo ya cuadra")
+
+    def test_un_descanso_que_se_borra_cambia_la_prima_y_tambien_se_nota(self):
+        antes = self.generar()
+        self.de_ana[0]["breaks"] = []
+        self.de_ana[0]["regularHours"] = 6.5      # arriba de 6 h y sin comida
+        self.de_ana[1]["regularHours"] = 9.5      # el total no cambia
+        self.assertEqual(self.cambio(self.cuadre())["que"], "los_mismos_totales")
+
+        def prima(resultado):
+            return next(f["missed_break_hours"] for f in resultado["by_company"][GASLAMP]
+                        if f["last_name"] == "Prueba")
+        self.assertEqual((prima(antes), prima(self.generar())), ("", "1.00"))
+
+    def test_un_registro_de_antes_sin_huella_se_compara_por_horas(self):
+        """Los archivos de una corrida anterior a este cambio no traen la huella
+        ni tienen por que dar una falsa alarma: se comparan como siempre."""
+        self.generar()
+        with open(self.escritos["corrida"], encoding="utf-8") as handle:
+            registro = json.load(handle)
+        for datos in registro["toast"].values():
+            del datos["huella"], datos["turnos"]
+        with open(self.escritos["corrida"], "w", encoding="utf-8") as handle:
+            json.dump(registro, handle)
+        self.assertTrue(self.cuadre()["ok"])
+        self.esc.turno(self.ana, SEMANA_2[0], horas=2.0)
+        self.assertEqual(self.cambio(self.cuadre())["que"], "horas")
+
+    def test_la_huella_cambia_con_todo_lo_que_decide_el_archivo(self):
+        turno = {"turno_guid": "t1", "employee_guid": "e1", "business_date": 20260907,
+                 "job_guid": "j1", "regular_hours": 8.0, "overtime_hours": 0.0,
+                 "violations": []}
+        otro = dict(turno, turno_guid="t2", employee_guid="e2")
+        base = gusto_export.huella_de_turnos([turno, otro])
+        self.assertEqual(base, gusto_export.huella_de_turnos([otro, turno]),
+                         "el orden en que Toast los devuelva no importa")
+        for campo, valor in (("turno_guid", "t9"), ("employee_guid", "e9"),
+                             ("business_date", 20260908), ("job_guid", "j9"),
+                             ("regular_hours", 7.99), ("overtime_hours", 0.01),
+                             ("violations", ["Missed Meal Break"])):
+            with self.subTest(campo=campo):
+                self.assertNotEqual(
+                    base, gusto_export.huella_de_turnos([dict(turno, **{campo: valor}),
+                                                         otro]))
+        self.assertNotEqual(base, gusto_export.huella_de_turnos([turno]))
+
+
+class TestElRegistroDeLaCorridaNoDetieneNada(ConEscenario):
+    """El registro sirve para comprobar, no para pagar: si falla, la nomina sale."""
+
+    def setUp(self):
+        super().setUp()
+        ana = self.esc.empleado("Gaslamp Quarter", "Prueba", "Ana", gusto_id="g00001")
+        lola = self.esc.empleado("Gaslamp Quarter", "Nueva", "Lola", en_el_mapeo=False)
+        self.esc.turno(ana, SEMANA_1[0], horas=8.0, con_meal=True)
+        self.esc.turno(lola, SEMANA_1[0], horas=5.0)
+        self.ruta = os.path.join(self.carpeta, "corrida_20260905_20260918.json")
+
+    def test_si_no_se_puede_escribir_los_archivos_salen_igual(self):
+        """Antes la generacion entera se daba por fallida, con los CSV ya
+        escritos en la carpeta."""
+        os.makedirs(self.ruta)           # una carpeta donde iria el archivo
+        self.generar()
+        self.assertEqual(self.escritos["corrida"], "")
+        self.assertTrue(os.path.isfile(self.escritos["csv"][GASLAMP]))
+        self.assertTrue(os.path.isfile(self.escritos["retenidos"]))
+        # Y el cuadre trabaja sin el registro.
+        cuadre = self.cuadre()
+        self.assertTrue(cuadre["ok"], cuadre["mensaje"])
+        self.assertEqual((cuadre["csv"], cuadre["retenidas"]), (8.0, 5.0))
+
+    def test_un_registro_maltrecho_se_toma_como_si_no_estuviera(self):
+        self.generar()
+        for maltrecho in ({"toast": ["no", "es", "un", "dict"]},
+                          {"toast": "texto", "archivos": ["tampoco"]},
+                          {"toast": {"Gaslamp Quarter": "sin datos"}},
+                          ["ni", "siquiera", "un", "dict"]):
+            with self.subTest(registro=maltrecho):
+                with open(self.ruta, "w", encoding="utf-8") as handle:
+                    json.dump(maltrecho, handle)
+                cuadre = self.cuadre()
+                self.assertTrue(cuadre["ok"], cuadre["mensaje"])
+                self.assertIsNone(cuadre["toast_al_generar"])
+
+    def test_con_el_registro_bien_pero_los_archivos_sin_dict_tampoco_truena(self):
+        self.generar()
+        with open(self.ruta, encoding="utf-8") as handle:
+            registro = json.load(handle)
+        registro["archivos"] = ["una", "lista"]
+        with open(self.ruta, "w", encoding="utf-8") as handle:
+            json.dump(registro, handle)
+        self.assertTrue(self.cuadre()["ok"])
+
+
+class TestUnTurnoEnCeroSinEmpleado(ConEscenario):
+    """Un turno que Toast manda sin empleado no puede dejar sin nomina.
+
+    El aviso de turno cerrado en cero tomaba el nombre del empleado y, si el
+    turno no traia ninguno, tronaba: sin archivo el dia de pago, por un turno
+    que vale 0 h. Antes de ese aviso el mismo turno no estorbaba.
+    """
+
+    TIPO = "turno_cerrado_en_cero"
+
+    def setUp(self):
+        super().setUp()
+        self.ana = self.esc.empleado("Gaslamp Quarter", "Prueba", "Ana", gusto_id="g00001")
+        self.esc.turno(self.ana, SEMANA_1[0], horas=8.0, con_meal=True)
+        self.sin_nada_raro = self.esc.correr(self.INICIO, self.FIN)
+
+    def en_cero(self, dia, de_quien):
+        turno = self.esc.turno(self.ana, dia, horas=3.0)
+        turno.update({"regularHours": 0.0, "overtimeHours": 0.0,
+                      "employeeReference": de_quien})
+        return turno
+
+    def avisos(self, resultado):
+        return [a for a in resultado["avisos"] if a["tipo"] == self.TIPO]
+
+    def test_sin_empleado_la_nomina_sale_y_el_aviso_se_puede_leer(self):
+        for de_quien in (None, {}, {"guid": None}, {"guid": ""}):
+            with self.subTest(employeeReference=de_quien):
+                turno = self.en_cero(SEMANA_1[1], de_quien)
+                resultado = self.esc.correr(self.INICIO, self.FIN)
+                self.assertEqual(resultado["by_company"], self.sin_nada_raro["by_company"])
+                self.assertEqual(resultado["problems"], [])
+                avisos = self.avisos(resultado)
+                self.assertEqual(len(avisos), 1)
+                self.assertTrue(avisos[0]["texto"].startswith(
+                    "Un turno que Toast manda sin empleado tiene un turno cerrado el "
+                    "domingo 6 de sep en Gaslamp Quarter que duro 3 h y en Toast vale "
+                    "0 horas"), avisos[0]["texto"])
+                self.assertEqual(avisos[0]["toast_guid"], "")
+                turno["deleted"] = True
+
+    def test_junto_a_otro_turno_en_cero_con_nombre_tampoco_truena(self):
+        """Ordenar los avisos comparaba un None con un nombre."""
+        self.en_cero(SEMANA_1[1], None)
+        self.en_cero(SEMANA_1[2], {"guid": self.ana})
+        self.en_cero(SEMANA_1[3], None)
+        nombres = [a["nombre"] for a in self.avisos(self.esc.correr(self.INICIO, self.FIN))]
+        self.assertEqual(sorted(nombres), ["Prueba, Ana",
+                                           "Un turno que Toast manda sin empleado",
+                                           "Un turno que Toast manda sin empleado"])
+
+    def test_de_un_empleado_que_no_viene_en_la_lista_no_sale_un_guid_suelto(self):
+        self.en_cero(SEMANA_1[1], {"guid": "9f1c-no-viene-en-la-lista"})
+        aviso = self.avisos(self.esc.correr(self.INICIO, self.FIN))[0]
+        self.assertTrue(aviso["texto"].startswith(
+            "Un registro de Toast que no viene en la lista de empleados "
+            "(9f1c-no-viene-en-la-lista) tiene un turno cerrado el domingo 6 de sep"),
+            aviso["texto"])
+        self.assertEqual(aviso["toast_guid"], "9f1c-no-viene-en-la-lista")
+
+    def test_un_turno_abierto_sin_empleado_tambien_se_puede_leer(self):
+        turno = self.en_cero(SEMANA_1[1], None)
+        turno["outDate"] = None
+        resultado = self.esc.correr(self.INICIO, self.FIN)
+        abiertos = [a["texto"] for a in resultado["avisos"]
+                    if a["tipo"] == "turno_sin_clock_out"]
+        self.assertEqual(len(abiertos), 1)
+        self.assertTrue(abiertos[0].startswith(
+            "Un turno que Toast manda sin empleado tiene un turno SIN clock-out"))
+
+    def test_un_tipo_de_descanso_que_no_es_texto_no_tumba_su_revision(self):
+        turno = self.esc.turno(self.ana, SEMANA_1[1], horas=8.0, con_meal=True)
+        self.esc.descanso(turno, "tipo-que-nadie-conoce")
+        self.esc.descanso(turno, 12345)
+        resultado = self.esc.correr(self.INICIO, self.FIN)
+        self.assertEqual(resultado["explicaciones_incompletas"], [])
+        self.assertEqual(sorted(d["tipo"] for d in resultado["descansos_sin_clasificar"]),
+                         ["12345", "tipo-que-nadie-conoce"])
+
+
+class TestLosTipsRetenidosSonDeCadaRegistro(ConEscenario):
+    """Los tips de quien se paga a mano van en la fila de SU registro de Toast.
+
+    Se atribuian por nombre de pantalla: con tres registros sin ligar llamados
+    igual, dos en una sucursal y uno en la otra, los tips de las dos empresas
+    caian juntos en una sola fila, y en cual dependia del arranque de Python.
+    Cada fila trae su sucursal y su registro, asi que el monto se leia como
+    suyo.
+    """
+
+    def setUp(self):
+        super().setUp()
+        esc = self.esc
+        self.uno = esc.empleado("Gaslamp Quarter", "Igual", "Nombre", en_el_mapeo=False)
+        self.dos = esc.empleado("Gaslamp Quarter", "Igual", "Nombre", en_el_mapeo=False)
+        self.tres = esc.empleado("National City", "Igual", "Nombre", en_el_mapeo=False)
+        ana = esc.empleado("Gaslamp Quarter", "Prueba", "Ana", gusto_id="g00001")
+        ciro = esc.empleado("National City", "Ejemplo", "Ciro", gusto_id="n00001")
+        for dia in SEMANA_1[:3]:
+            esc.turno(self.uno, dia, horas=8.0, con_meal=True)
+            esc.turno(self.tres, dia, horas=6.0)
+            esc.turno(ana, dia, horas=8.0, con_meal=True)
+            esc.turno(ciro, dia, horas=8.0, con_meal=True)
+        for dia in SEMANA_1[:6]:
+            esc.turno(self.dos, dia, horas=9.0, con_meal=True)
+        self.reportes = {
+            GASLAMP: reporte_de_tips(("Nombre Igual", "Taquero", 60.0),
+                                     ("Ana Prueba", "Taquero", 10.0)),
+            BONITA: reporte_de_tips(("Nombre Igual", "Taquero", 15.0),
+                                    ("Ciro Ejemplo", "Taquero", 10.0))}
+
+    def filas(self, resultado):
+        return {h["toast_guid"]: (h["sucursal"], h["horas"], h["tips"])
+                for h in resultado["held_back"]}
+
+    def test_los_tips_de_cada_empresa_van_en_la_fila_de_esa_empresa(self):
+        resultado = self.generar(tip_reports=self.reportes)
+        self.assertEqual(self.filas(resultado), {
+            # El reporte de Gaslamp se liga al primer registro con ese nombre.
+            self.uno: ("Gaslamp Quarter", 24.0, 60.0),
+            self.dos: ("Gaslamp Quarter", 54.0, 0.0),
+            self.tres: ("National City", 18.0, 15.0)})
+        # Al cuadre de tips llega lo mismo que antes: nada se pierde ni se duplica.
+        self.assertEqual(sum(resultado["tips_held"].values()), 75.0)
+        self.assertEqual(sum(h["tips"] for h in resultado["held_back"]), 75.0)
+        self.assertEqual(resultado["problems"], [])
+
+    def test_no_depende_del_arranque_de_python(self):
+        """El orden de un set cambia de una corrida a otra: se corre en
+        procesos aparte, cada uno con otra semilla."""
+        import subprocess
+        guion = (
+            "import sys, json; from datetime import date\n"
+            "import toast_falso\n"
+            "esc = toast_falso.Escenario()\n"
+            "a = esc.empleado('Gaslamp Quarter', 'Igual', 'Nombre', en_el_mapeo=False)\n"
+            "b = esc.empleado('Gaslamp Quarter', 'Igual', 'Nombre', en_el_mapeo=False)\n"
+            "c = esc.empleado('Gaslamp Quarter', 'Prueba', 'Ana', gusto_id='g00001')\n"
+            "for g, h in ((a, 5.0), (b, 7.0), (c, 8.0)):\n"
+            "    esc.turno(g, '2026-09-07', horas=h)\n"
+            "rep = [{'employee': n, 'job': 'Taquero', 'hours': 8.0, 'cash': 0.0,\n"
+            "        'non_cash': m, 'gratuity': 0.0}\n"
+            "       for n, m in (('Nombre Igual', 60.0), ('Ana Prueba', 10.0))]\n"
+            "r = esc.correr(date(2026, 9, 5), date(2026, 9, 18),\n"
+            "               {'tacos-franc-gaslamp-llc': rep})\n"
+            "esc.limpiar()\n"
+            "print(json.dumps([(h['toast_guid'], h['horas'], h['tips'])\n"
+            "                  for h in r['held_back']]))\n")
+        vistas = set()
+        for semilla in ("0", "1", "2", "5"):
+            entorno = dict(os.environ, PYTHONHASHSEED=semilla, PYTHONIOENCODING="utf-8")
+            corrida = subprocess.run(
+                [sys.executable, "-c", guion], capture_output=True, text=True,
+                env=entorno, cwd=os.path.dirname(os.path.abspath(__file__)))
+            self.assertEqual(corrida.returncode, 0, corrida.stderr)
+            vistas.add(corrida.stdout.strip())
+        self.assertEqual(vistas, {json.dumps([["emp-0001", 5.0, 60.0],
+                                              ["emp-0002", 7.0, 0.0]])})
+
+    def test_quien_trae_tips_y_no_trabajo_tiene_su_propia_fila(self):
+        """Mismo nombre que alguien que si trabajo: antes sus tips se sumaban a
+        la fila del otro."""
+        esc = self.esc
+        sin_turnos = esc.empleado("National City", "Otro", "Igual", en_el_mapeo=False)
+        con_turnos = esc.empleado("Gaslamp Quarter", "Otro", "Igual", en_el_mapeo=False)
+        esc.turno(con_turnos, SEMANA_1[0], horas=4.0)
+        self.reportes[BONITA] += reporte_de_tips(("Igual Otro", "Taquero", 30.0))
+        resultado = self.generar(tip_reports=self.reportes)
+        filas = self.filas(resultado)
+        self.assertEqual(filas[con_turnos], ("Gaslamp Quarter", 4.0, 0.0))
+        self.assertEqual(filas[sin_turnos], ("National City", 0.0, 30.0))
+        fila = next(h for h in resultado["held_back"] if h["toast_guid"] == sin_turnos)
+        self.assertEqual((fila["caso"], fila["clave"]),
+                         ("tips_sin_identidad", f"tips:{sin_turnos}"))
+        self.assertEqual(gusto_export.retenidos_avisados_sin_fila(resultado), [])
+        self.assertEqual(sum(h["tips"] for h in resultado["held_back"]), 105.0)
+
+
+class TestQuienSoloTieneTipsOPrima(ConEscenario):
+    """A quien no trae horas no se le manda pagar "con estas horas"."""
+
+    def setUp(self):
+        super().setUp()
+        esc = self.esc
+        ana = esc.empleado("Gaslamp Quarter", "Prueba", "Ana", gusto_id="g00001")
+        esc.turno(ana, SEMANA_1[0], horas=8.0, con_meal=True)
+        self.reporte = reporte_de_tips(("Ana Prueba", "Taquero", 10.0))
+
+    def con(self, apellido, horas, tips, **opciones):
+        quien = self.esc.empleado("Gaslamp Quarter", apellido, "Lola", **opciones)
+        self.esc.turno(quien, SEMANA_1[0], horas=horas)
+        if tips:
+            self.reporte += reporte_de_tips((f"Lola {apellido}", "Taquero", tips))
+        return quien
+
+    def test_con_solo_tips_dice_tips(self):
+        self.con("Nueva", 0.0, 25.0, en_el_mapeo=False)
+        self.con("Propuesta", 0.0, 12.5, gusto_id="g00077", accion="CONFIRMAR")
+        self.con("Conhoras", 6.0, 5.0, en_el_mapeo=False)
+        resultado = self.generar(tip_reports={GASLAMP: self.reporte})
+        que_hacer = {h["nombre"]: h["que_hacer"] for h in resultado["held_back"]}
+        self.assertEqual(que_hacer, {
+            "Nueva, Lola": "pagarle a mano sus tips y avisar a quien administra la "
+                           "herramienta para que ligue su registro",
+            "Propuesta, Lola": "pagarle a mano sus tips y avisar a quien administra "
+                               "la herramienta para que confirme si es esa persona y "
+                               "ligue su registro",
+            "Conhoras, Lola": "pagarle a mano con estas horas y avisar a quien "
+                              "administra la herramienta para que ligue su registro"})
+        avisos = {a["nombre"]: a["texto"] for a in resultado["avisos"]
+                  if a["tipo"] == "retenido_sin_alta"}
+        self.assertTrue(avisos["Nueva, Lola"].startswith(
+            "RETENIDO: Nueva, Lola (Gaslamp Quarter) no trae horas en este periodo, "
+            "pero tiene $25.00 de tips que no entran al CSV: su registro de Toast "
+            "todavia no esta ligado"), avisos["Nueva, Lola"])
+        self.assertTrue(avisos["Nueva, Lola"].endswith(
+            "Hay que pagarle a mano sus tips y avisar a quien administra la "
+            "herramienta para que ligue su registro."))
+        self.assertNotIn("0.00 h", avisos["Nueva, Lola"])
+        self.assertIn("con 6.00 h (todas regulares) no entra al CSV",
+                      avisos["Conhoras, Lola"])
+
+    def test_sin_horas_ni_tips_sigue_sin_fila(self):
+        self.con("Nueva", 0.0, 0.0, en_el_mapeo=False)
+        resultado = self.generar(tip_reports={GASLAMP: self.reporte})
+        self.assertEqual(resultado["held_back"], [])
+
+
+class TestLoQueSeDiceDeGusto(ConEscenario):
+    """La herramienta no consulta Gusto: habla de la plantilla que tiene.
+
+    Seguian saliendo "no existe en Gusto" y "agrega ese job en Gusto y vuelve a
+    generar", en la misma lista cuyo texto de arriba dice que la herramienta no
+    consulta Gusto. Agregar algo en Gusto no cambia nada aqui hasta que se sube
+    la plantilla nueva, y eso es lo que ahora se dice.
+    """
+
+    VIEJAS = ("no existe en Gusto", "no tiene title en Gusto", "renglon en Gusto",
+              "Crea el job en Gusto", "Agrega ese job en Gusto",
+              "agregar ese job en Gusto", "job_map.csv", "template de ninguna",
+              "Vuelve a bajar el template", "volver a bajar el template", "fichando",
+              "ficho sin elegir")
+    SUBIR = ("baja de Gusto la plantilla nueva, subela en 'Cambiar la configuracion de "
+             "esta sesion' y vuelve a generar")
+
+    def textos(self, resultado):
+        return ([a["texto"] for a in resultado["avisos"]]
+                + [f"{h['motivo']} | {h['que_hacer']}" for h in resultado["held_back"]])
+
+    def revisar(self, resultado):
+        for texto in self.textos(resultado):
+            for frase in self.VIEJAS:
+                with self.subTest(frase=frase):
+                    self.assertNotIn(frase, texto)
+
+    def test_el_camino_que_se_dice_existe_en_la_pantalla(self):
+        self.assertEqual(gusto_export.COMO_ACTUALIZAR_LA_PLANTILLA, self.SUBIR)
+        self.assertIn('st.expander("Cambiar la configuracion de esta sesion"',
+                      fuente_de("app.py"))
+
+    def test_un_puesto_sin_renglon_en_la_plantilla(self):
+        esc = self.esc
+        pili = esc.empleado("Gaslamp Quarter", "Dospuestos", "Pili", gusto_id="g00001")
+        esc.renglon_de_gusto("Gaslamp Quarter", "Dospuestos", "Pili", "g00001",
+                             job="Cajero")
+        esc.turno(pili, SEMANA_1[2], horas=8.0, job="Taquero")
+        esc.turno(pili, SEMANA_1[3], horas=6.0, job="Parrillero")
+        resultado = self.generar()
+        self.revisar(resultado)
+        fila = self.fila_de(resultado, "Dospuestos")
+        self.assertEqual(fila["motivo"],
+                         "trabajo 'Parrillero' y ese puesto no tiene renglon en la "
+                         "plantilla de Gusto que tiene la herramienta (tiene Taquero, "
+                         "Cajero)")
+        self.assertEqual(fila["que_hacer"],
+                         "pagarle esas horas a mano con la tarifa que corresponda. Si "
+                         "el puesto del turno esta mal, corregirlo en Toast y volver a "
+                         "generar; si ese puesto ya existe en Gusto para esta persona, "
+                         "bajar de Gusto la plantilla nueva, subirla en 'Cambiar la "
+                         "configuracion de esta sesion' y volver a generar")
+        aviso = next(a["texto"] for a in resultado["avisos"]
+                     if a["tipo"] == "horas_sin_renglon")
+        self.assertIn("no tienen renglon en la plantilla de Gusto que tiene la "
+                      "herramienta", aviso)
+        self.assertTrue(aviso.endswith(self.SUBIR + "."), aviso)
+
+    def test_no_se_le_dice_que_se_parece_a_si_misma(self):
+        """El resto de sus horas si va en el CSV, con su propio nombre: "OJO:
+        el nombre se parece a..." mandaba a confirmar que ella es ella."""
+        esc = self.esc
+        pili = esc.empleado("Gaslamp Quarter", "Dospuestos", "Pili", gusto_id="g00001")
+        esc.renglon_de_gusto("Gaslamp Quarter", "Dospuestos", "Pili", "g00001",
+                             job="Cajero")
+        esc.turno(pili, SEMANA_1[2], horas=8.0, job="Taquero")
+        esc.turno(pili, SEMANA_1[3], horas=6.0, job="Parrillero")
+        # Lo mismo cuando lo que no tiene destino es un puesto sin mapear.
+        esc.jobs_sin_mapear = {"PuestoNuevo"}
+        esc.turno(pili, SEMANA_1[4], horas=4.0, job="PuestoNuevo")
+        resultado = self.generar()
+        self.assertEqual(sorted(h["caso"] for h in resultado["held_back"]),
+                         ["horas_sin_destino", "puesto_sin_renglon"])
+        for fila in resultado["held_back"]:
+            self.assertNotIn("OJO", fila["que_hacer"])
+        self.assertEqual([a for a in resultado["avisos"]
+                          if a["tipo"] == "retenido_homonimo"], [])
+
+    def test_de_otra_persona_con_nombre_parecido_si_se_avisa(self):
+        """Lo que el aviso cuida de verdad: dos registros que pueden ser, o no,
+        la misma persona."""
+        esc = self.esc
+        pagada = esc.empleado("Gaslamp Quarter", "Dospuestos Luna", "Pili",
+                              gusto_id="g00001")
+        nueva = esc.empleado("Gaslamp Quarter", "Dospuestos", "Pili", en_el_mapeo=False)
+        esc.turno(pagada, SEMANA_1[2], horas=8.0)
+        esc.turno(nueva, SEMANA_1[2], horas=5.0)
+        resultado = self.generar()
+        fila = self.fila_de(resultado, "Dospuestos, Pili")
+        self.assertIn("OJO: el nombre se parece a 'dospuestos luna pili'",
+                      fila["que_hacer"])
+        self.assertEqual(len([a for a in resultado["avisos"]
+                              if a["tipo"] == "retenido_homonimo"]), 1)
+
+    def test_un_id_de_gusto_que_no_esta_en_la_plantilla(self):
+        esc = self.esc
+        paco = esc.empleado("Gaslamp Quarter", "Fuera", "Paco", gusto_id="g00009",
+                            en_template=False)
+        ana = esc.empleado("Gaslamp Quarter", "Prueba", "Ana", gusto_id="g00001")
+        esc.turno(paco, SEMANA_1[2], horas=5.0)
+        esc.turno(ana, SEMANA_1[2], horas=5.0)
+        resultado = self.generar()
+        self.revisar(resultado)
+        fila = self.fila_de(resultado, "Fuera")
+        self.assertEqual(fila["motivo"], "su id de Gusto (g00009) no aparece en la "
+                                         "plantilla de Gusto que tiene la herramienta")
+        self.assertEqual(fila["que_hacer"],
+                         "pagarle a mano con estas horas. Si la persona sigue en Gusto, "
+                         "bajar de Gusto la plantilla nueva, subirla en 'Cambiar la "
+                         "configuracion de esta sesion' y volver a generar; si ya no "
+                         "esta en Gusto y sigue checando en Toast, hay que decidir si "
+                         "se le paga y como")
+        aviso = next(a["texto"] for a in resultado["avisos"] if a.get("retenido"))
+        self.assertIn("ese id no esta en la plantilla de Gusto que tiene la herramienta",
+                      aviso)
+        self.assertTrue(aviso.endswith(
+            "Hay que pagarle a mano; si la persona sigue en Gusto, " + self.SUBIR + "."),
+            aviso)
+
+    def test_un_puesto_que_no_esta_en_el_mapeo_de_puestos(self):
+        esc = self.esc
+        esc.jobs_sin_mapear = {"PuestoNuevo"}
+        pili = esc.empleado("Gaslamp Quarter", "Dospuestos", "Pili", gusto_id="g00001")
+        esc.renglon_de_gusto("Gaslamp Quarter", "Dospuestos", "Pili", "g00001",
+                             job="Cajero")
+        beto = esc.empleado("Gaslamp Quarter", "Unpuesto", "Beto", gusto_id="g00002")
+        esc.turno(pili, SEMANA_1[2], horas=8.0, job="PuestoNuevo")
+        esc.turno(beto, SEMANA_1[2], horas=8.0, job="PuestoNuevo")
+        sin_puesto = esc.turno(pili, SEMANA_1[3], horas=5.0)
+        sin_puesto["jobReference"] = None
+        resultado = self.generar()
+        self.revisar(resultado)
+        por_tipo = {}
+        for aviso in resultado["avisos"]:
+            por_tipo.setdefault(aviso["tipo"], []).append(aviso["texto"])
+        self.assertEqual(len(por_tipo["job_no_existe_en_gusto"]), 1)
+        self.assertRegex(
+            por_tipo["job_no_existe_en_gusto"][0],
+            r"^Unpuesto, Beto: su puesto 'PuestoNuevo' de .+ no esta en el mapeo de "
+            r"puestos de la herramienta, asi que sus horas se pagaron como 'Taquero', "
+            r"el unico puesto que tiene en la plantilla de Gusto\.$")
+        de_puestos = sorted(por_tipo["job_sin_title_en_gusto"])
+        self.assertEqual(len(de_puestos), 2)
+        self.assertRegex(
+            de_puestos[0],
+            r"^El puesto 'PuestoNuevo' de .+ no esta en el mapeo de puestos de la "
+            r"herramienta \(1 persona\(s\): Dospuestos, Pili\)\. Las horas de ese "
+            r"puesto no van en el archivo: estan en la lista de quien se paga a mano\. "
+            r"Si el puesto del turno esta mal, corrigelo en Toast y vuelve a generar; "
+            r"si esta bien, avisa a quien administra la herramienta para que lo "
+            r"agregue al mapeo de puestos\.$")
+        self.assertEqual(
+            de_puestos[1],
+            "En Gaslamp Quarter hay turnos sin puesto en Toast (checaron sin elegir "
+            "puesto) y no se sabe a que puesto de la plantilla de Gusto van (1 "
+            "persona(s): Dospuestos, Pili). Esas horas no van en el archivo: estan en "
+            "la lista de quien se paga a mano. Corrige el puesto de esos turnos en "
+            "Toast y vuelve a generar.")
+        fila = self.fila_de(resultado, "Dospuestos")
+        self.assertEqual(fila["horas"], 13.0)
+        self.assertEqual(fila["motivo"],
+                         "checo sin elegir puesto en Toast y tiene 2 puestos en la "
+                         "plantilla de Gusto, asi que no se sabe a cual van")
+        self.assertEqual(fila["que_hacer"],
+                         "pagarle esas horas a mano. Si el puesto del turno esta mal, "
+                         "corregirlo en Toast y volver a generar; si esta bien, avisar "
+                         "a quien administra la herramienta para que lo agregue al "
+                         "mapeo de puestos")
+
+
+class TestSiUnaExplicacionNoSePuedeArmar(ConEscenario):
+    """Una explicacion que tropieza no se confunde con "no hay nada que explicar".
+
+    Si la explicacion del reparto fallaba, la seccion desaparecia junto con el
+    aviso de la checada, el diagnostico decia "REPARTO DISTINTO AL DE TOAST
+    (0)" y el unico rastro era un aviso, en un desplegable cerrado, con el
+    nombre de una excepcion a la vista.
+    """
+
+    def setUp(self):
+        super().setUp()
+        k = self.esc.empleado("Gaslamp Quarter", "CasoK", "Persona", gusto_id="g00001")
+        _anterior, semana_1, semana_2 = CASOS_MEDIDOS["K"]
+        self.esc.semana(k, SEMANA_1[0], semana_1)
+        self.esc.semana(k, SEMANA_2[0], semana_2)
+
+    def tropezar(self, nombre, error):
+        def tropieza(*_argumentos, **_opciones):
+            raise error
+        self.addCleanup(setattr, gusto_export, nombre, getattr(gusto_export, nombre))
+        setattr(gusto_export, nombre, tropieza)
+
+    def test_el_reparto_que_no_se_pudo_explicar_no_dice_cero(self):
+        bien = self.generar()
+        self.assertEqual(bien["explicaciones_incompletas"], [])
+        self.assertEqual(len(bien["reparto_distinto"]), 1)
+        self.tropezar("reparto_contra_toast", KeyError("un dato que nadie previo"))
+        resultado = self.generar()
+        self.assertEqual(resultado["by_company"], bien["by_company"])
+        self.assertEqual(resultado["explicaciones_incompletas"], ["reparto"])
+        aviso = next(a for a in resultado["avisos"]
+                     if a["tipo"] == "explicacion_incompleta")
+        self.assertEqual(
+            aviso["texto"],
+            "No se pudo armar la explicacion de por que el reparto de horas no es el "
+            "de Toast. Los archivos no cambian por esto: las horas, los tips y la "
+            "prima son los de siempre. Si las horas de alguna persona no coinciden "
+            "con Toast columna por columna, no las cambies a mano en Gusto. Avisa a "
+            "quien administra la herramienta.")
+        # El nombre del error es para quien administra: va en el dato y en el
+        # diagnostico, no en la frase que lee quien corre la nomina.
+        self.assertEqual((aviso["explicacion"], aviso["error"]), ("reparto", "KeyError"))
+        diagnostico = gusto_export.formatear_diagnostico(resultado, self.INICIO, self.FIN)
+        self.assertIn("REPARTO DISTINTO AL DE TOAST   NO SE PUDO CALCULAR (KeyError): "
+                      "puede haber personas con horas en otra columna que en Toast y "
+                      "aqui no salen", diagnostico)
+        self.assertNotIn("REPARTO DISTINTO AL DE TOAST (0)", diagnostico)
+
+    def test_cuando_nadie_difiere_el_diagnostico_si_dice_cero(self):
+        self.esc = toast_falso.Escenario()
+        self.addCleanup(self.esc.limpiar)
+        ana = self.esc.empleado("Gaslamp Quarter", "Prueba", "Ana", gusto_id="g00001")
+        self.esc.turno(ana, SEMANA_1[0], horas=8.0)
+        diagnostico = gusto_export.formatear_diagnostico(
+            self.generar(), self.INICIO, self.FIN)
+        self.assertIn("REPARTO DISTINTO AL DE TOAST (0)", diagnostico)
+        self.assertNotIn("NO SE PUDO", diagnostico)
+
+    def test_las_otras_dos_explicaciones_tambien_lo_dicen(self):
+        self.tropezar("instante_de_toast", ValueError("fecha rara"))
+        self.addCleanup(setattr, gusto_export.statistics, "median",
+                        gusto_export.statistics.median)
+        turno = self.esc.turno(
+            self.esc.empleado("Gaslamp Quarter", "Prueba", "Ana", gusto_id="g00002"),
+            SEMANA_1[0], horas=8.0)
+        self.esc.descanso(turno, "tipo-que-nadie-conoce")
+
+        def mediana_rota(_valores):
+            raise TypeError("sin mediana")
+        gusto_export.statistics.median = mediana_rota
+        resultado = self.generar()
+        self.assertEqual(resultado["explicaciones_incompletas"], ["tocados", "descansos"])
+        self.assertEqual(resultado["problems"], [])
+        diagnostico = gusto_export.formatear_diagnostico(resultado, self.INICIO, self.FIN)
+        self.assertIn("TURNOS TOCADOS EN TOAST DESPUES DEL CIERRE   NO SE PUDO REVISAR "
+                      "(ValueError)", diagnostico)
+        self.assertIn("TIPOS DE DESCANSO SIN CLASIFICAR   NO SE PUDO REVISAR (TypeError)",
+                      diagnostico)
+        for aviso in resultado["avisos"]:
+            if aviso["tipo"] == "explicacion_incompleta":
+                for jerga in ("ValueError", "TypeError", "Traceback"):
+                    self.assertNotIn(jerga, aviso["texto"])
+
+
+class TestElSeptimoDiaEnLosBordes(ConEscenario):
+    """El aviso de la checada y la explicacion del reparto, en casos que los
+    cuatro medidos no tienen."""
+
+    TIPO = "septimo_dia_por_checada"
+
+    def avisos(self, resultado):
+        return [a for a in resultado["avisos"] if a["tipo"] == self.TIPO]
+
+    def test_en_un_septimo_dia_de_mas_de_12_horas_los_dos_dicen_lo_mismo(self):
+        """De las 5 h dobles de un septimo dia de 13 h, 4 son por el septimo
+        dia y 1 lo seria de todos modos por pasar de 12. La explicacion decia
+        "5.00 h de overtime a doble" por el septimo dia y el aviso, de la misma
+        persona y el mismo dia, 4.00: en la misma pantalla, una contradiccion."""
+        tere = self.esc.empleado("Gaslamp Quarter", "Trece", "Tere", gusto_id="g00001")
+        self.esc.semana(tere, SEMANA_1[0], [6, 6, 6, 0.02, 6, 6, 13])
+        resultado = self.generar()
+        fila = resultado["by_company"][GASLAMP][0]
+        self.assertEqual((fila["regular_hours"], fila["overtime_hours"],
+                          fila["double_overtime_hours"]), ("30.02", "8.00", "5.00"))
+        aviso = self.avisos(resultado)[0]
+        lo_del_septimo = "8.00 h pasan de regular a overtime y 4.00 h de overtime a doble"
+        self.assertIn(f"cuenta como su septimo dia seguido: {lo_del_septimo}. No "
+                      f"cambies", aviso["texto"])
+        self.assertEqual(aviso["horas"], 12.0)
+        entrada = resultado["reparto_distinto"][0]
+        self.assertEqual(
+            [(m["regla"], m["horas"], m["de"], m["a"]) for m in entrada["motivos"]],
+            [(ca_overtime.RULE_SEVENTH_DAY, 8.0, "regular", "overtime"),
+             (ca_overtime.RULE_SEVENTH_DAY, 4.0, "overtime", "doble"),
+             (ca_overtime.RULE_DAILY_DOUBLE, 1.0, "overtime", "doble")])
+        self.assertTrue(entrada["explicado"])
+        self.assertEqual(
+            entrada["por_que"],
+            "Viernes 11 de sep: fue su septimo dia seguido de trabajo en la semana, "
+            f"contando la checada de 1 min del martes 8 de sep, asi que {lo_del_septimo}"
+            ". Eso depende de esa checada: hay que decidir que fue, en \"Antes de "
+            "subir\". Ademas ese dia trabajo mas de 12 horas, asi que 1.00 h pasan de "
+            "overtime a doble; eso no depende del septimo dia.")
+
+    def test_sin_checada_la_explicacion_no_manda_a_decidir_nada(self):
+        tere = self.esc.empleado("Gaslamp Quarter", "Siete", "Tere", gusto_id="g00001")
+        self.esc.semana(tere, SEMANA_1[0], [6, 6, 6, 6, 6, 6, 13])
+        resultado = self.generar()
+        self.assertEqual(self.avisos(resultado), [])
+        self.assertNotIn("Antes de subir", resultado["reparto_distinto"][0]["por_que"])
+
+    def test_un_septimo_dia_de_la_semana_anterior_no_es_de_este_periodo(self):
+        """Los siete dias de contexto se leen para medir la racha, no para
+        avisar: ese septimo dia se pago, o no, en la nomina anterior."""
+        ana = self.esc.empleado("Gaslamp Quarter", "Antes", "Ana", gusto_id="g00001")
+        self.esc.semana(ana, SABADO_ANTERIOR, [6, 6, 6, 0.02, 6, 6, 6])
+        self.esc.semana(ana, SEMANA_1[0], [8, 0, 0, 0, 0, 0, 0])
+        resultado = self.generar()
+        self.assertEqual(self.avisos(resultado), [])
+        self.assertEqual(resultado["reparto_distinto"], [])
+
+    def test_con_registros_en_las_dos_sucursales_el_aviso_nombra_las_dos(self):
+        """La checada esta en una sucursal y casi toda la semana en la otra:
+        cada empresa mueve su parte del septimo dia."""
+        dora = {}
+        for sucursal, gusto_id in (("Gaslamp Quarter", "g00001"),
+                                   ("National City", "n00001")):
+            dora[sucursal] = self.esc.empleado(sucursal, "Doble", "Dora",
+                                               gusto_id=gusto_id, person_key="dora",
+                                               confirmada="si")
+        self.esc.semana(dora["Gaslamp Quarter"], SEMANA_1[0], [6, 6, 6, 0, 6, 6, 3])
+        self.esc.semana(dora["National City"], SEMANA_1[0], [0, 0, 0, 0.03, 0, 0, 3])
+        resultado = self.generar()
+        avisos = self.avisos(resultado)
+        self.assertEqual(len(avisos), 1)
+        self.assertTrue(avisos[0]["texto"].startswith(
+            "Doble, Dora (Gaslamp Quarter, National City): con la checada de 2 min "
+            "del martes 8 de sep"), avisos[0]["texto"])
+        self.assertIn("6.00 h pasan de regular a overtime", avisos[0]["texto"])
+        self.assertEqual((avisos[0]["sucursal"], avisos[0]["toast_guid"]),
+                         ("Gaslamp Quarter, National City", ""))
+        for entrada in resultado["reparto_distinto"]:
+            with self.subTest(empresa=entrada["empresa"]):
+                self.assertEqual(
+                    [(m["regla"], m["horas"], m["de"], m["a"])
+                     for m in entrada["motivos"]],
+                    [(ca_overtime.RULE_SEVENTH_DAY, 3.0, "regular", "overtime")])
+                self.assertTrue(entrada["explicado"])
+
+
+class TestQuienVaSoloEnParteAlArchivo(ConEscenario):
+    """Unas horas en el CSV y otras en la lista de pago a mano.
+
+    Para esa persona el total del archivo NO es el de Toast, y su renglon sale
+    debajo de la frase que dice que el total es el mismo. Lo unico que lo
+    aclara es lo que dice su "por que".
+    """
+
+    def setUp(self):
+        super().setUp()
+        esc = self.esc
+        esc.jobs_sin_mapear = {"PuestoNuevo"}
+        self.pili = esc.empleado("Gaslamp Quarter", "Parte", "Pili", gusto_id="g00001")
+        esc.renglon_de_gusto("Gaslamp Quarter", "Parte", "Pili", "g00001", job="Lead")
+
+    def test_un_dia_de_13_horas_con_un_puesto_que_no_tiene_destino(self):
+        self.esc.turno(self.pili, SEMANA_1[2], horas=5.0, job="Taquero", overtime=0.0)
+        self.esc.turno(self.pili, SEMANA_1[2], horas=8.0, job="PuestoNuevo", overtime=5.0)
+        resultado = self.generar()
+        self.assertEqual(len(resultado["reparto_distinto"]), 1)
+        entrada = resultado["reparto_distinto"][0]
+        self.assertEqual(entrada["donde"], "parte")
+        self.assertEqual(entrada["toast"], {"regular": 8.0, "overtime": 5.0})
+        self.assertEqual(entrada["herramienta"],
+                         {"regular": 8.0, "overtime": 4.0, "doble": 1.0})
+        self.assertEqual(entrada["archivo"],
+                         {"regular": 3.08, "overtime": 1.54, "doble": 0.38})
+        self.assertEqual(entrada["horas_fuera_del_archivo"], 8.0)
+        self.assertTrue(entrada["explicado"])
+        self.assertEqual(
+            entrada["por_que"],
+            "Lunes 7 de sep: trabajo mas de 12 horas ese dia, asi que 1.00 h pasan de "
+            "overtime a doble. Ademas, 8.00 h de esta persona no van en el archivo: "
+            "estan en la lista de quien se paga a mano.")
+        # Lo demas esta en su fila de la lista: entre las dos, su jornada completa.
+        fila = self.fila_de(resultado, "Parte")
+        self.assertEqual((fila["regular"], fila["overtime"], fila["doble"]),
+                         (4.92, 2.46, 0.62))
+        # La pantalla y el diagnostico pintan lo escrito en el archivo.
+        app = de_app("NOMBRE_EMPRESA", "COLUMNAS_DEL_REPARTO", "marco_reparto")
+        self.assertEqual(montos(app["marco_reparto"]([entrada]))[0][:7],
+                         ("Parte, Pili", "Gaslamp", "8.00", "5.00", "3.08", "1.54",
+                          "0.38"))
+        diagnostico = gusto_export.formatear_diagnostico(resultado, self.INICIO, self.FIN)
+        self.assertRegex(diagnostico,
+                         r"Toast reg\s+8\.00\s+OT\s+5\.00\s+->\s+reg\s+3\.08\s+OT\s+"
+                         r"1\.54\s+DT\s+0\.38\s+parte en el archivo y parte a mano")
+
+    def test_un_residuo_tampoco_se_calla_cuando_va_en_parte(self):
+        """Toast marca todo regular, que no es lo que hace: 10 h quedan sin
+        explicar aunque solo una parte de la persona vaya en el archivo."""
+        for dia in SEMANA_1[:5]:
+            self.esc.turno(self.pili, dia, horas=6.0, job="Taquero")
+            self.esc.turno(self.pili, dia, horas=4.0, job="PuestoNuevo")
+        entrada = self.generar()["reparto_distinto"][0]
+        self.assertEqual((entrada["donde"], entrada["explicado"]), ("parte", False))
+        self.assertEqual(entrada["residuo"],
+                         {"regular": -10.0, "overtime": 10.0, "doble": 0.0})
+        self.assertTrue(entrada["por_que"].startswith(
+            "SIN EXPLICAR: 10.00 h estan como overtime en la herramienta y como "
+            "regulares en Toast"))
+        self.assertTrue(entrada["por_que"].endswith(
+            "Ademas, 20.00 h de esta persona no van en el archivo: estan en la lista "
+            "de quien se paga a mano."))
+
+
+class TestElResiduoFueraDelArchivo(ConEscenario):
+    """Lo que no explica ninguna regla se dice tambien de quien se paga a mano,
+    en el sentido contrario y en la linea de comandos."""
+
+    def test_de_quien_se_paga_a_mano(self):
+        lola = self.esc.empleado("Gaslamp Quarter", "Nueva", "Lola", en_el_mapeo=False)
+        for dia in SEMANA_1[:5]:
+            self.esc.turno(lola, dia, horas=10.0, con_meal=True)   # Toast: todo regular
+        entrada = self.generar()["reparto_distinto"][0]
+        self.assertEqual((entrada["donde"], entrada["explicado"]), ("a_mano", False))
+        self.assertEqual(entrada["residuo"],
+                         {"regular": -10.0, "overtime": 10.0, "doble": 0.0})
+        self.assertIn("SIN EXPLICAR: 10.00 h estan como overtime en la herramienta y "
+                      "como regulares en Toast", entrada["por_que"])
+
+    def test_cuando_toast_marca_overtime_donde_la_herramienta_no(self):
+        """Puede pasar si Toast mide la semana con otro dia de arranque."""
+        ana = self.esc.empleado("Gaslamp Quarter", "Alreves", "Ana", gusto_id="g00001")
+        self.esc.turno(ana, SEMANA_1[2], horas=7.0, overtime=3.0)
+        entrada = self.generar()["reparto_distinto"][0]
+        self.assertFalse(entrada["explicado"])
+        self.assertEqual(entrada["residuo"],
+                         {"regular": 3.0, "overtime": -3.0, "doble": 0.0})
+        self.assertEqual(
+            entrada["por_que"],
+            "SIN EXPLICAR: 3.00 h estan como regulares en la herramienta y como "
+            "overtime en Toast, y no es por el septimo dia ni por las 12 horas. "
+            "Revisalo contra Toast y avisa a quien administra la herramienta.")
+
+    def test_la_linea_de_comandos_lo_marca(self):
+        lola = self.esc.empleado("Gaslamp Quarter", "Nueva", "Lola", en_el_mapeo=False)
+        ana = self.esc.empleado("Gaslamp Quarter", "Prueba", "Ana", gusto_id="g00001")
+        for dia in SEMANA_1[:5]:
+            self.esc.turno(lola, dia, horas=10.0, con_meal=True)
+        self.esc.semana(ana, SEMANA_1[0], [13.0, 0, 0, 0, 0, 0, 0])
+        with self.esc.configuracion() as cliente:
+            self.addCleanup(setattr, gusto_export, "ToastClient", gusto_export.ToastClient)
+            gusto_export.ToastClient = type(
+                "ToastDeMentiras", (), {"from_env": staticmethod(lambda: cliente)})
+            self.addCleanup(setattr, sys, "argv", sys.argv)
+            sys.argv = ["gusto_export.py", "--start", "2026-09-05",
+                        "--end", "2026-09-18", "--out-dir", self.carpeta]
+            poner_el_reloj(en_california(2026, 9, 21, 15, 12), self.addCleanup)
+            salida = io.StringIO()
+            with contextlib.redirect_stdout(salida):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    gusto_export.main()
+        lineas = {linea.split()[0]: linea for linea in salida.getvalue().splitlines()
+                  if "Toast reg" in linea}
+        self.assertTrue(lineas["Nueva,"].endswith("SIN EXPLICAR, revisar"),
+                        lineas["Nueva,"])
+        self.assertNotIn("SIN EXPLICAR", lineas["Prueba,"])
+
+
+class TestVariosRegistrosDeLaMismaPersona(ConEscenario):
+    """Cuando una persona tiene mas de un registro de Toast.
+
+    Toast calcula cada registro aparte y la herramienta los suma: a cada
+    renglon de pago le toca su proporcion del dia, y de eso sale lo que se
+    explica.
+    """
+
+    def dos_empresas(self):
+        return {sucursal: self.esc.empleado(sucursal, "Doble", "Dora", gusto_id=gusto_id,
+                                            person_key="dora", confirmada="si")
+                for sucursal, gusto_id in (("Gaslamp Quarter", "g00001"),
+                                           ("National City", "n00001"))}
+
+    def motivos(self, entrada):
+        return [(m["regla"], m["horas"], m["de"], m["a"]) for m in entrada["motivos"]]
+
+    def test_el_doble_de_un_dia_se_reparte_entre_las_dos_empresas(self):
+        """Siete horas en cada una el mismo dia son catorce: 8, 4 y 2."""
+        for guid in self.dos_empresas().values():
+            self.esc.turno(guid, SEMANA_1[2], horas=7.0)
+        entradas = self.generar()["reparto_distinto"]
+        self.assertEqual([e["empresa"] for e in entradas], [BONITA, GASLAMP])
+        for entrada in entradas:
+            with self.subTest(empresa=entrada["empresa"]):
+                self.assertEqual(entrada["toast"], {"regular": 7.0, "overtime": 0.0})
+                self.assertEqual(entrada["archivo"],
+                                 {"regular": 4.0, "overtime": 2.0, "doble": 1.0})
+                self.assertEqual(self.motivos(entrada), [
+                    (ca_overtime.RULE_DAILY_DOUBLE, 1.0, "overtime", "doble"),
+                    (gusto_export.REGLA_VARIOS_REGISTROS, 3.0, "regular", "overtime")])
+                self.assertTrue(entrada["explicado"])
+
+    def test_cuando_la_suma_baja_el_overtime_tambien_se_dice_en_ese_sentido(self):
+        """Cuatro horas en cada una, y Toast le marco una de overtime a cada
+        registro: sumadas son ocho, todas regulares."""
+        for guid in self.dos_empresas().values():
+            self.esc.turno(guid, SEMANA_1[2], horas=4.0, overtime=1.0)
+        entradas = self.generar()["reparto_distinto"]
+        self.assertEqual(len(entradas), 2)
+        for entrada in entradas:
+            with self.subTest(empresa=entrada["empresa"]):
+                self.assertEqual(self.motivos(entrada), [
+                    (gusto_export.REGLA_VARIOS_REGISTROS, 1.0, "overtime", "regular")])
+                self.assertTrue(entrada["por_que"].endswith(
+                    "asi que 1.00 h pasan de overtime a regular."))
+
+    def test_dos_registros_con_el_mismo_renglon_de_pago_son_una_entrada(self):
+        """Un reingreso: dos registros de Toast en la misma sucursal, ligados
+        al mismo empleado de Gusto. Se compara su renglon del archivo contra
+        la suma de los dos, no cada registro contra el mismo renglon."""
+        uno = self.esc.empleado("Gaslamp Quarter", "Reingreso", "Rita", gusto_id="g00001")
+        dos = self.esc.empleado("Gaslamp Quarter", "Reingreso", "Rita", gusto_id="g00001",
+                                en_template=False)
+        self.esc.turno(uno, SEMANA_1[2], horas=6.0)
+        self.esc.turno(dos, SEMANA_1[2], horas=7.0)
+        entradas = self.generar()["reparto_distinto"]
+        self.assertEqual(len(entradas), 1)
+        entrada = entradas[0]
+        self.assertEqual((entrada["donde"], entrada["toast_guid"]), ("archivo", ""))
+        self.assertEqual(entrada["toast"], {"regular": 13.0, "overtime": 0.0})
+        self.assertEqual(entrada["archivo"],
+                         {"regular": 8.0, "overtime": 4.0, "doble": 1.0})
+        self.assertEqual(self.motivos(entrada), [
+            (ca_overtime.RULE_DAILY_DOUBLE, 1.0, "overtime", "doble"),
+            (gusto_export.REGLA_VARIOS_REGISTROS, 5.0, "regular", "overtime")])
+        self.assertTrue(entrada["explicado"])
+
+    def test_la_entrada_lleva_el_nombre_del_archivo_que_es_donde_se_busca(self):
+        """En Toast usa otro nombre que en la plantilla de Gusto."""
+        lupe = self.esc.empleado("Gaslamp Quarter", "Apodo", "Guadalupe",
+                                 gusto_id="g00001", chosen="Lupita")
+        nueva = self.esc.empleado("Gaslamp Quarter", "Nueva", "Dolores", chosen="Lola",
+                                  en_el_mapeo=False)
+        self.esc.semana(lupe, SEMANA_1[0], [13.0, 0, 0, 0, 0, 0, 0])
+        self.esc.semana(nueva, SEMANA_1[0], [13.0, 0, 0, 0, 0, 0, 0])
+        nombres = {e["donde"]: (e["nombre"], e["nombre_en_toast"])
+                   for e in self.generar()["reparto_distinto"]}
+        self.assertEqual(nombres, {
+            "archivo": ("Apodo, Guadalupe", "Apodo, Lupita"),
+            # Quien no va en el archivo, como esta en Toast.
+            "a_mano": ("Nueva, Lola", "Nueva, Lola")})
+
+
+class TestLosExcluidosNoEntranALasExplicaciones(ConEscenario):
+    """Un registro EXCLUIR con horas tiene su propio aviso, y nada mas.
+
+    No es alguien a quien se le pague: no sale en "Reparto distinto al de
+    Toast" como persona que se paga a mano, ni entre los turnos tocados
+    despues del cierre.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.cuenta = self.esc.empleado("Gaslamp Quarter", "Training", "Cuenta",
+                                        accion="EXCLUIR")
+        self.turno = self.esc.turno(self.cuenta, SEMANA_1[2], horas=13.0, overtime=5.0,
+                                    creado=en_california(2026, 9, 19, 12, 0))
+        ana = self.esc.empleado("Gaslamp Quarter", "Prueba", "Ana", gusto_id="g00001")
+        self.esc.turno(ana, SEMANA_1[2], horas=8.0, con_meal=True)
+
+    def test_ni_en_el_reparto_ni_en_los_turnos_tocados(self):
+        resultado = self.generar()
+        self.assertEqual(resultado["hours_excluded"], 13.0)
+        self.assertEqual(resultado["reparto_distinto"], [])
+        self.assertEqual(resultado["turnos_tocados_despues_del_cierre"], [])
+        self.assertEqual(sorted({a["tipo"] for a in resultado["avisos"]
+                                 if a["tipo"] != "falta_template"}),
+                         ["excluido_con_horas"])
+
+    def test_un_tipo_de_descanso_desconocido_si_se_avisa_aunque_sea_suyo(self):
+        """A proposito: el aviso no es de la persona sino del tipo de descanso,
+        que falta clasificar en la herramienta para toda la sucursal."""
+        self.esc.descanso(self.turno, "tipo-que-nadie-conoce", minutos=12)
+        resultado = self.generar()
+        self.assertEqual(resultado["descansos_sin_clasificar"], [
+            {"sucursal": "Gaslamp Quarter", "tipo": "tipo-que-nadie-conoce",
+             "descansos": 1, "minutos_mediana": 12.0}])
+
+
+class TestElUltimoCambioDespuesDelCierre(ConEscenario):
+    """Un turno creado despues del cierre y editado mas tarde todavia."""
+
+    def setUp(self):
+        super().setUp()
+        ana = self.esc.empleado("Gaslamp Quarter", "Prueba", "Ana", gusto_id="g00001")
+        self.esc.turno(ana, SEMANA_1[2], horas=8.0, con_meal=True,
+                       creado=en_california(2026, 9, 19, 12, 0),
+                       modificado=en_california(2026, 9, 20, 9, 30))
+        self.resultado = self.generar()
+
+    def test_cuenta_el_ultimo_de_los_dos_cambios(self):
+        tocado = self.resultado["turnos_tocados_despues_del_cierre"][0]
+        self.assertEqual((tocado["que"], tocado["tocado_en"]),
+                         ("creado", "2026-09-20T09:30:00-07:00"))
+        aviso = next(a for a in self.resultado["avisos"]
+                     if a["tipo"] == "turnos_tocados_despues_del_cierre")
+        self.assertIn("el ultimo cambio fue el domingo 20 de sep a las 09:30",
+                      aviso["texto"])
+        self.assertEqual(aviso["ultimo_cambio"], "2026-09-20T09:30:00-07:00")
+
+    def test_el_diagnostico_dice_cuando_cerro_el_periodo(self):
+        texto = gusto_export.formatear_diagnostico(self.resultado, self.INICIO, self.FIN)
+        self.assertRegex(texto, r"cierre del periodo\s+sabado 19 de sep a las 04:00, "
+                                r"hora de California")
+        self.assertRegex(texto, r"ultimo cambio\s+domingo 20 de sep a las 09:30")
+
+
+class TestElRelojDeLaHerramienta(unittest.TestCase):
+    """El reloj que todos usan da la hora de California, y nadie le da la vuelta.
+
+    La prueba que busca "date.today()" en el codigo es una lista de lo que no
+    se debe escribir, y hay muchas formas de escribirlo: datetime.today() no
+    contiene "date.today()". Aqui se prueba el reloj mismo.
+    """
+
+    def test_da_la_hora_de_california_con_su_zona(self):
+        ahora = toast_payroll._reloj_del_sistema()
+        self.assertIsNotNone(ahora.tzinfo, "sin zona se tomaria la hora de la maquina "
+                                           "como si fuera la de California")
+        self.assertEqual(str(ahora.tzinfo), toast_payroll.TOAST_TIMEZONE)
+        self.assertLess(abs((ahora - datetime.now(timezone.utc)).total_seconds()), 5)
+        self.assertEqual(ahora.utcoffset(),
+                         datetime.now(timezone.utc).astimezone(CALIFORNIA).utcoffset())
+        self.assertIs(toast_payroll.reloj, toast_payroll._reloj_del_sistema,
+                      "ninguna prueba dejo puesto otro reloj")
+
+    def test_nadie_lee_el_reloj_de_la_maquina_por_otro_camino(self):
+        """Tampoco build_maps, que arma con la fecha su ventana de turnos."""
+        for archivo in ("app.py", "toast_payroll.py", "gusto_export.py",
+                        "build_maps.py"):
+            fuente = fuente_de(archivo)
+            for prohibido in ("date.today()", ".today()", "datetime.now()", "utcnow(",
+                              "time.time(", "date.fromtimestamp("):
+                with self.subTest(archivo=archivo, llamada=prohibido):
+                    self.assertNotIn(prohibido, fuente)
+        # El unico lugar que le pregunta la hora al sistema, y con su zona.
+        self.assertEqual(fuente_de("toast_payroll.py").count("datetime.now("), 1)
+        self.assertIn("return datetime.now(ZoneInfo(TOAST_TIMEZONE))",
+                      fuente_de("toast_payroll.py"))
+
+
+class TestLoQueElLetreroDiceDeCadaPrueba(unittest.TestCase):
+    """Los titulos y los casos que no son una falla de la nomina.
+
+    El titulo de cada falla era el nombre de la prueba vuelto frase, y se leia
+    como afirmacion: "Las horas de un periodo cerrado cuadran con el csv: las
+    horas de Toast cambiaron...". Y si Toast no respondia, salia "La
+    preparacion de TestReconciliacion" bajo "1 prueba fallo: no subas los
+    archivos".
+    """
+
+    @staticmethod
+    def _correr(*clases):
+        suite = unittest.TestSuite()
+        for clase in clases:
+            suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(clase))
+        return CorredorConResumen(stream=io.StringIO(), verbosity=0).run(suite)
+
+    def con_credenciales(self, valor):
+        for variable in ("TOAST_CLIENT_ID", "TOAST_CLIENT_SECRET"):
+            anterior = os.environ.get(variable)
+            self.addCleanup(
+                lambda v=variable, a=anterior: os.environ.__setitem__(v, a)
+                if a is not None else os.environ.pop(v, None))
+            if valor is None:
+                os.environ.pop(variable, None)
+            else:
+                os.environ[variable] = valor
+
+    def test_las_pruebas_que_revisan_los_archivos_tienen_titulo_propio(self):
+        for clase in (TestContratoDelCSV, TestReconciliacion):
+            pruebas = unittest.defaultTestLoader.getTestCaseNames(clase)
+            self.assertEqual(sorted(clase.TITULOS), sorted(pruebas), clase.__name__)
+            for prueba in pruebas:
+                titulo = titulo_de_prueba(clase(prueba))
+                self.assertEqual(titulo, clase.TITULOS[prueba])
+                # Un tema, no algo que se lea como que ya paso.
+                self.assertNotRegex(titulo, r"\b(cuadran|cierra|queda|son|esta)\b")
+        self.assertEqual(
+            titulo_de_prueba(TestReconciliacion(
+                "test_las_horas_de_un_periodo_cerrado_cuadran_con_el_csv")),
+            "Comparacion de los archivos contra Toast")
+
+    def test_si_toast_no_responde_no_es_una_falla_de_la_nomina(self):
+        self.con_credenciales("de-mentiras")
+
+        def sin_red(_cls):
+            raise OSError("[Errno 11001] getaddrinfo failed")
+        self.addCleanup(setattr, toast_payroll.ToastClient, "from_env",
+                        toast_payroll.ToastClient.__dict__["from_env"])
+        toast_payroll.ToastClient.from_env = classmethod(sin_red)
+        resumen = resumen_de_la_corrida(self._correr(TestReconciliacion))
+        self.assertFalse(resumen["ok"])
+        self.assertEqual([(f["titulo"], f["tipo"], f["mensaje"]) for f in resumen["fallas"]],
+                         [("Conexion con Toast", "sin_conexion",
+                           "No se pudo hablar con Toast para revisar los archivos. No "
+                           "es una falla de la nomina: intenta de nuevo en unos minutos "
+                           "y, si sigue igual, avisa a quien administra la "
+                           "herramienta.")])
+        letrero = de_app("letrero_de_tests")["letrero_de_tests"](resumen, 1)
+        self.assertEqual(letrero["nivel"], "warning")
+        self.assertEqual(letrero["titulo"], "No se pudo hablar con Toast, asi que los "
+                                            "archivos todavia no se revisaron")
+        self.assertEqual(letrero["puntos"], [resumen["fallas"][0]["mensaje"]])
+        todo = json.dumps(letrero)
+        for jerga in ("TestReconciliacion", "getaddrinfo", "prueba fallo", "setUpClass"):
+            self.assertNotIn(jerga, todo)
+
+    def test_con_otra_falla_de_verdad_el_letrero_sigue_en_rojo(self):
+        letrero = de_app("letrero_de_tests")["letrero_de_tests"]({
+            "corridas": 9, "pasaron": 7, "ok": False, "saltadas": [], "notas": [],
+            "fallas": [{"prueba": "x", "titulo": "Conexion con Toast",
+                        "mensaje": "No se pudo hablar con Toast.",
+                        "tipo": "sin_conexion"},
+                       {"prueba": "y", "titulo": "Celdas con 0.0 en el archivo",
+                        "mensaje": "celdas con 0.0", "tipo": "falla"}]}, 1)
+        self.assertEqual(letrero["nivel"], "error")
+        self.assertEqual(letrero["titulo"],
+                         "2 pruebas fallaron: no subas los archivos todavia")
+
+    def test_las_demas_pruebas_no_se_leen_como_afirmacion(self):
+        class DeEjemplo(unittest.TestCase):
+            def test_las_horas_cuadran(self):
+                self.fail("no cuadran")
+        resumen = resumen_de_la_corrida(self._correr(DeEjemplo))
+        self.assertEqual(resumen["fallas"][0]["titulo"], "Al revisar: las horas cuadran")
+
+    def test_sin_credenciales_el_motivo_dice_a_quien_avisar(self):
+        self.con_credenciales(None)
+        resumen = resumen_de_la_corrida(self._correr(TestReconciliacion))
+        self.assertEqual({(s["motivo"], s["verifica_archivos"])
+                          for s in resumen["saltadas"]},
+                         {(MOTIVO_SIN_CREDENCIALES, True)})
+        self.assertIn("avisa a quien administra la herramienta", MOTIVO_SIN_CREDENCIALES)
+
+
+class TestLasPruebasConToastRevisanElPeriodoGenerado(ConEscenario):
+    """Las pruebas que hablan con Toast revisan el periodo que se genero.
+
+    Dos de ellas corrian el ultimo periodo cerrado aunque la pantalla hubiera
+    generado otro: si fallaban, citaban un periodo que la persona no tenia
+    enfrente. Aqui corren contra el Toast de mentiras.
+    """
+
+    def test_el_periodo_es_el_que_dice_la_pantalla(self):
+        ana = self.esc.empleado("Gaslamp Quarter", "Prueba", "Ana", gusto_id="g00001")
+        self.esc.turno(ana, SEMANA_1[0], horas=8.0, con_meal=True)
+        anterior = os.environ.get("PAYROLL_CSV_PERIODO")
+        self.addCleanup(lambda: os.environ.__setitem__("PAYROLL_CSV_PERIODO", anterior)
+                        if anterior is not None
+                        else os.environ.pop("PAYROLL_CSV_PERIODO", None))
+        os.environ["PAYROLL_CSV_PERIODO"] = "20260905_20260918"
+        # Para el reloj ya pasaron varios periodos: el ultimo cerrado es otro.
+        poner_el_reloj(en_california(2026, 11, 30, 15, 12), self.addCleanup)
+        self.assertNotEqual(toast_payroll.previous_closed_pay_period()[:2], PERIODO)
+
+        pedidos = []
+        de_verdad = gusto_export.build
+
+        def build_que_anota(cliente, inicio, fin, *resto, **opciones):
+            pedidos.append((inicio, fin))
+            return de_verdad(cliente, inicio, fin, *resto, **opciones)
+        self.addCleanup(setattr, gusto_export, "build", de_verdad)
+        gusto_export.build = build_que_anota
+
+        with self.esc.configuracion() as cliente:
+            for atributo in ("client", "locations"):
+                self.addCleanup(lambda a=atributo: TestReconciliacion.__dict__.get(a)
+                                is not None and delattr(TestReconciliacion, a))
+            TestReconciliacion.client = cliente
+            TestReconciliacion.locations = toast_payroll.resolve_locations(cliente)
+            for nombre in ("test_toda_location_que_trabajo_esta_mapeada",
+                           "test_nadie_se_cae_de_la_lista_de_retenidos",
+                           "test_el_cuadre_de_horas_cierra_sin_hueco"):
+                with self.subTest(prueba=nombre):
+                    resultado = unittest.TestResult()
+                    TestReconciliacion(nombre).run(resultado)
+                    self.assertEqual(resultado.testsRun, 1)
+                    self.assertEqual(resultado.failures + resultado.errors, [])
+        self.assertEqual(pedidos, [PERIODO, PERIODO])
+
+
+class ConElBotonDeLosTests(PantallaConToastFalso):
+    """Oprimir "Correr los tests" de verdad, sin correr la suite dentro de si misma.
+
+    El boton lanza este archivo en otro proceso. Aqui ese proceso se cambia por
+    uno de mentiras que deja el resumen que se le pida, y lo demas es app.py
+    tal cual: que le pasa a las pruebas, que letrero pinta y donde deja la
+    salida cruda. Antes solo se revisaba el texto del codigo, y pintar el
+    letrero siempre en verde no rompia ninguna prueba.
+    """
+
+    SALIDA_CRUDA = ("Traceback (most recent call last):\n"
+                    "  File \"test_payroll.py\", line 1, in <module>\n"
+                    "AssertionError: de mentiras\n")
+
+    @staticmethod
+    def resumen(**cambios):
+        base = {"corridas": 258, "pasaron": 258, "ok": True, "fallas": [],
+                "saltadas": [], "notas": []}
+        base.update(cambios)
+        return base
+
+    def oprimir(self, resumen, codigo=0):
+        """Oprime el boton; devuelve el entorno que recibio el proceso."""
+        import subprocess
+        import types
+        entornos = []
+        de_verdad = subprocess.run
+
+        def de_mentiras(comando, *resto, **opciones):
+            entorno = opciones.get("env") or {}
+            if "PAYROLL_RESUMEN_TESTS" not in entorno:
+                return de_verdad(comando, *resto, **opciones)
+            entornos.append(dict(entorno))
+            if resumen is not None:
+                with open(entorno["PAYROLL_RESUMEN_TESTS"], "w", encoding="utf-8") as h:
+                    json.dump(resumen, h)
+            return types.SimpleNamespace(returncode=codigo, stdout="",
+                                         stderr=self.SALIDA_CRUDA)
+        subprocess.run = de_mentiras
+        try:
+            next(b for b in self.at.button
+                 if b.label == "Correr los tests").click().run()
+        finally:
+            subprocess.run = de_verdad
+        self.assertFalse(self.at.exception, "la pantalla trono al oprimir el boton")
+        self.assertEqual(len(entornos), 1, "el boton corre las pruebas una vez")
+        return entornos[0]
+
+    def dicho_en(self, nivel):
+        """Los letreros de ese color: 'error', 'warning' o 'success'."""
+        return [e.value for e in getattr(self.at, nivel)]
+
+    def puntos(self):
+        return [m.value for m in self.at.markdown]
+
+
+class TestElBotonDeLosTestsEnLaPantalla(ConElBotonDeLosTests):
+    """El boton con una corrida normal: una persona completa, otra en parte y
+    otra con un reparto que ninguna regla explica."""
+
+    REPORTE = (PantallaConToastFalso.ENCABEZADO_DEL_REPORTE
+               + "Ana Prueba,Taquero,40,0,100,0,0,100\n"
+                 "Pili Parte,Taquero,5,0,20,0,0,20\n"
+                 "Rita Alreves,Taquero,7,0,5,0,0,5\n").encode()
+
+    @classmethod
+    def setUpClass(cls):
+        cls.preparar_streamlit()
+        poner_el_reloj(en_california(2026, 9, 21, 15, 12), cls.addClassCleanup)
+        esc = cls.esc = toast_falso.Escenario()
+        cls.addClassCleanup(esc.limpiar)
+        esc.jobs_sin_mapear = {"PuestoNuevo"}
+        ana = esc.empleado("Gaslamp Quarter", "Prueba", "Ana", gusto_id="g00001")
+        for dia in SEMANA_1[:5]:
+            esc.turno(ana, dia, horas=8.0, con_meal=True)
+        # Un dia de 13 h: 5 en un puesto con renglon y 8 en uno sin destino.
+        pili = esc.empleado("Gaslamp Quarter", "Parte", "Pili", gusto_id="g00002")
+        esc.renglon_de_gusto("Gaslamp Quarter", "Parte", "Pili", "g00002", job="Lead")
+        esc.turno(pili, SEMANA_1[2], horas=5.0, job="Taquero", overtime=0.0,
+                  con_meal=True)
+        esc.turno(pili, SEMANA_1[2], horas=8.0, job="PuestoNuevo", overtime=5.0,
+                  con_meal=True)
+        # Toast le marca 3 h de overtime a un turno de 7: nada lo explica.
+        rita = esc.empleado("Gaslamp Quarter", "Alreves", "Rita", gusto_id="g00003")
+        esc.turno(rita, SEMANA_1[3], horas=7.0, overtime=3.0, con_meal=True)
+        cls.abrir_y_generar(esc, cls.REPORTE)
+        cls.letrero = next(w.value for w in cls.at.warning if "###" in (w.value or ""))
+
+    MENSAJE = ("Las horas de Toast cambiaron desde que generaste el archivo: vuelve "
+               "a generar. Periodo 2026-09-05 a 2026-09-18: en Gaslamp Quarter habia "
+               "53.00 h al generar y ahora hay 56.50 h (+3.50).")
+
+    def test_una_falla_sale_en_rojo_con_que_prueba_y_que_hacer(self):
+        self.oprimir(self.resumen(pasaron=257, ok=False, fallas=[{
+            "prueba": "TestReconciliacion.test_las_horas",
+            "titulo": "Comparacion de los archivos contra Toast",
+            "mensaje": self.MENSAJE, "tipo": "falla"}]), codigo=1)
+        self.assertIn("1 prueba fallo: no subas los archivos todavia",
+                      self.dicho_en("error"))
+        self.assertEqual([s for s in self.dicho_en("success") if "pruebas" in s], [])
+        puntos = self.puntos()
+        self.assertIn(f"- **Comparacion de los archivos contra Toast:** {self.MENSAJE}",
+                      puntos)
+        self.assertTrue(any(p.startswith("- **Que hacer:** no subas los archivos.")
+                            for p in puntos), puntos)
+
+    def test_cuando_todo_pasa_sale_en_verde_con_la_cuenta(self):
+        nota = ("Las horas coinciden con Toast (periodo 2026-09-05 a 2026-09-18, "
+                "Gaslamp Quarter): Toast tiene 53.00 h; 45.00 h van en los archivos.")
+        self.oprimir(self.resumen(notas=[nota]))
+        self.assertIn("Todo bien: pasaron las 258 pruebas", self.dicho_en("success"))
+        self.assertIn(f"- {nota}", self.puntos())
+        for letrero in self.dicho_en("error") + self.dicho_en("warning"):
+            self.assertNotIn("prueba", letrero)
+
+    def test_le_dice_a_las_pruebas_que_carpeta_y_que_periodo_revisar(self):
+        entorno = self.oprimir(self.resumen())
+        self.assertEqual(entorno["PAYROLL_CSV_DIR"], self.carpeta)
+        self.assertEqual(entorno["PAYROLL_CSV_PERIODO"], "20260905_20260918")
+        self.assertEqual(sorted(os.listdir(entorno["PAYROLL_CSV_DIR"])),
+                         ["corrida_20260905_20260918.json",
+                          "gusto_import_gaslamp_20260905_20260918.csv",
+                          "retenidos_20260905_20260918.csv"])
+        self.assertEqual(entorno["PYTHONIOENCODING"], "utf-8")
+        self.assertFalse(os.path.exists(entorno["PAYROLL_RESUMEN_TESTS"]),
+                         "el resumen es de usar y tirar")
+
+    def test_si_la_revision_no_dejo_resumen_no_es_verde(self):
+        self.oprimir(None, codigo=1)
+        self.assertIn("No se pudieron correr las pruebas", self.dicho_en("error"))
+        self.assertEqual([s for s in self.dicho_en("success") if "pruebas" in s], [])
+
+    def test_si_toast_no_respondio_sale_en_amarillo_y_no_como_falla(self):
+        mensaje = TestReconciliacion.SI_NO_ARRANCA["mensaje"]
+        self.oprimir(self.resumen(pasaron=250, ok=False, fallas=[{
+            "prueba": "setUpClass (TestReconciliacion)", "titulo": "Conexion con Toast",
+            "mensaje": mensaje, "tipo": "sin_conexion"}]), codigo=1)
+        self.assertIn("No se pudo hablar con Toast, asi que los archivos todavia no se "
+                      "revisaron", self.dicho_en("warning"))
+        self.assertIn(f"- {mensaje}", self.puntos())
+        for letrero in self.dicho_en("error"):
+            self.assertNotIn("prueba", letrero)
+
+    def test_la_salida_cruda_queda_en_un_desplegable_cerrado(self):
+        self.oprimir(self.resumen(pasaron=257, ok=False, fallas=[{
+            "prueba": "x", "titulo": "Celdas con 0.0 en el archivo",
+            "mensaje": "celdas con 0.0", "tipo": "falla"}]), codigo=1)
+        abierto = {e.label: e.proto.expanded for e in self.at.expander}
+        self.assertIs(abierto["Detalle tecnico, para reportar un problema"], False)
+        crudo = [c.value for c in self.at.code if "Traceback" in c.value]
+        self.assertEqual(crudo, [self.SALIDA_CRUDA.strip()])
+        a_la_vista = " ".join(self.dicho_en("error") + self.puntos())
+        for jerga in ("Traceback", "AssertionError", "File "):
+            self.assertNotIn(jerga, a_la_vista)
+
+    def test_quien_va_en_parte_se_pinta_con_lo_que_quedo_en_el_archivo(self):
+        """Su renglon del archivo trae 5 de sus 13 h: eso, y no su jornada
+        completa, es lo que se compara contra lo que ve en Gusto."""
+        tablas = self.tablas_con("Toast regular")
+        self.assertEqual(len(tablas), 1)
+        de_pili = next(f for f in montos(tablas[0]) if f[0] == "Parte, Pili")
+        self.assertEqual(de_pili[:7],
+                         ("Parte, Pili", "Gaslamp", "8.00", "5.00", "3.08", "1.54",
+                          "0.38"))
+        self.assertIn("Ademas, 8.00 h de esta persona no van en el archivo", de_pili[7])
+        self.assertTrue(any(
+            p.startswith("- **Parte, Pili** (Gaslamp): en Toast 8.00 regulares y 5.00 "
+                         "de overtime; en el archivo 3.08 regulares, 1.54 de overtime "
+                         "y 0.38 dobles.") for p in self.puntos()), self.puntos())
+        frase = next(p for p in self.puntos() if "horas en otra columna" in p)
+        self.assertTrue(frase.startswith("**2 personas** traen horas en otra columna "
+                                         "que en Toast."), frase)
+        self.assertIn("casi siempre por dos reglas de California", frase)
+
+    def test_un_reparto_que_nada_explica_se_revisa_antes_de_subir(self):
+        """Salia como un renglon mas, bajo un texto que lo atribuia a las dos
+        reglas, y el letrero no lo contaba entre lo pendiente."""
+        resultado = self.at.session_state["resultado"]
+        self.assertEqual([e["nombre"] for e in resultado["reparto_distinto"]
+                          if not e["explicado"]], ["Alreves, Rita"])
+        amarillos = [w.value for w in self.at.warning if "###" not in (w.value or "")]
+        self.assertIn(
+            "Reparto distinto al de Toast: 1 persona trae horas en otra columna que "
+            "en Toast **sin que lo explique ninguna regla**. En la seccion de abajo "
+            "su renglon dice SIN EXPLICAR. Revisalo contra Toast antes de subir y "
+            "avisa a quien administra la herramienta.", amarillos)
+        # Lo demas pendiente: la lista de pago a mano (ya dicha arriba) y el
+        # puesto que no esta en el mapeo. Con esto son tres.
+        self.assertEqual({a["grupo"] for a in resultado["avisos"]
+                          if a["nivel"] == "accion"}, {"jobs"})
+        self.assertIn("### ⚠️ 8.00 h de 1 persona quedaron FUERA del archivo",
+                      self.letrero)
+        self.assertIn("Ademas revisa otras 2 cosas antes de subir.", self.letrero)
+        de_rita = next(f for f in montos(self.tablas_con("Toast regular")[0])
+                       if f[0] == "Alreves, Rita")
+        self.assertTrue(de_rita[7].startswith(
+            "SIN EXPLICAR: 3.00 h estan como regulares en la herramienta y como "
+            "overtime en Toast"), de_rita[7])
+
+
+class TestLaPantallaConLaCorridaDetenida(ConElBotonDeLosTests):
+    """Con el letrero rojo de "No subas", nada mas en la pantalla dice "Todo bien".
+
+    Cuando el candado no era de horas (aqui, $25.00 de tips que el reporte trae
+    y no se pudieron ubicar), el boton de los tests revisaba los archivos y
+    decia en verde "Todo bien", al lado del letrero rojo: dos veredictos
+    opuestos en la misma pantalla.
+    """
+
+    REPORTE = (PantallaConToastFalso.ENCABEZADO_DEL_REPORTE
+               + "Ana Prueba,Taquero,45,0,100,0,0,100\n"
+                 "Fulano Inexistente,Taquero,10,0,25,0,0,25\n").encode()
+
+    @classmethod
+    def setUpClass(cls):
+        cls.preparar_streamlit()
+        poner_el_reloj(en_california(2026, 9, 21, 15, 12), cls.addClassCleanup)
+        esc = cls.esc = toast_falso.Escenario()
+        cls.addClassCleanup(esc.limpiar)
+        ana = esc.empleado("Gaslamp Quarter", "Prueba", "Ana", gusto_id="g00001")
+        # Un dia de 13 h: tendria su renglon en "Reparto distinto al de Toast".
+        esc.semana(ana, SEMANA_1[0], [13.0, 8.0, 8.0, 8.0, 8.0, 0, 0], con_meal=True)
+        cls.abrir_y_generar(esc, cls.REPORTE)
+        cls.resultado = cls.at.session_state["resultado"]
+
+    def test_la_pantalla_dice_que_no_se_suba_y_no_ofrece_nada(self):
+        self.assertTrue(any("tips" in problema for problema in self.resultado["problems"]))
+        rojos = [e for e in self.dicho_en("error") if "###" in e]
+        self.assertEqual(len(rojos), 1)
+        self.assertIn("### ❌ No subas este archivo", rojos[0])
+        self.assertEqual([b.label for b in self.at.get("download_button")
+                          if "⬇" in (b.label or "")], [])
+        # Lo que explica un archivo que no se va a subir tampoco se pinta.
+        self.assertEqual(len(self.resultado["reparto_distinto"]), 1)
+        self.assertNotIn("#### Reparto distinto al de Toast", self.puntos())
+        self.assertNotIn("#### Antes de subir", self.puntos())
+        self.assertEqual(self.tablas_con("Toast regular"), [])
+
+    def test_el_boton_no_dice_todo_bien(self):
+        nota = "Las horas coinciden con Toast: Toast tiene 45.00 h."
+        self.oprimir(self.resumen(notas=[nota]))
+        self.assertIn("Pasaron las 258 pruebas, pero la corrida de la pantalla esta "
+                      "detenida", self.dicho_en("warning"))
+        self.assertEqual([s for s in self.dicho_en("success") if "Todo bien" in s], [])
+        puntos = self.puntos()
+        self.assertIn("- La pantalla principal dice **No subas** y eso sigue en pie: "
+                      "que las pruebas pasen no lo cambia. Corrige lo que dice ese "
+                      "letrero rojo y vuelve a generar.", puntos)
+        self.assertIn(f"- {nota}", puntos)
+
+    def test_lo_decide_la_misma_cuenta_que_la_pantalla(self):
+        app = de_app("huecos_del_cierre", "cierre_cuadra", "corrida_detenida")
+        self.assertTrue(app["corrida_detenida"](self.resultado))
+        horas, tips, prima = app["huecos_del_cierre"](self.resultado)
+        self.assertEqual((round(horas, 2), round(tips, 2), round(prima, 2)),
+                         (0.0, 25.0, 0.0))
+        # Con las cuentas cerradas, un problema nombrado tambien detiene.
+        sin_hueco = dict(self.resultado, tips_reported=self.resultado["tips_placed"])
+        self.assertTrue(app["cierre_cuadra"](sin_hueco))
+        self.assertTrue(app["corrida_detenida"](sin_hueco))
+        self.assertFalse(app["corrida_detenida"](dict(sin_hueco, problems=[])))
+
+
+class TestLaPantallaNoEscondeLoQueHayQueVer(PantallaConToastFalso):
+    """Lo que hay que ver antes de subir no se queda en un desplegable cerrado.
+
+    Un registro marcado EXCLUIR que trabajo 40 h salia solo dentro de "Avisos
+    informativos — no cambian nada de lo que se paga", cuando su texto dice que
+    si es una persona esas horas se le deben. Y si la explicacion del reparto
+    no se podia armar, su seccion desaparecia sin que se notara. Aqui pasan las
+    dos cosas, y ademas hay alguien nuevo que no trae horas, solo tips.
+    """
+
+    REPORTE = (PantallaConToastFalso.ENCABEZADO_DEL_REPORTE
+               + "Ana Prueba,Taquero,40,0,100,0,0,100\n"
+                 "Lola Nueva,Taquero,0,0,25,0,0,25\n").encode()
+
+    @classmethod
+    def setUpClass(cls):
+        cls.preparar_streamlit()
+        poner_el_reloj(en_california(2026, 9, 21, 15, 12), cls.addClassCleanup)
+        esc = cls.esc = toast_falso.Escenario()
+        cls.addClassCleanup(esc.limpiar)
+        ana = esc.empleado("Gaslamp Quarter", "Prueba", "Ana", gusto_id="g00001")
+        marta = esc.empleado("Gaslamp Quarter", "Logina", "Marta", accion="EXCLUIR")
+        lola = esc.empleado("Gaslamp Quarter", "Nueva", "Lola", en_el_mapeo=False)
+        for dia in SEMANA_1[:5]:
+            ultimo = esc.turno(ana, dia, horas=8.0, con_meal=True)
+            esc.turno(marta, dia, horas=8.0, con_meal=True)
+        # Un aviso informativo de los de siempre, que si se queda plegado.
+        ultimo["autoClockedOut"] = True
+        esc.turno(lola, SEMANA_1[0], horas=0.0)       # checo y no trabajo
+
+        def tropieza(*_argumentos, **_opciones):
+            raise KeyError("un dato que nadie previo")
+        de_verdad = gusto_export.reparto_contra_toast
+        gusto_export.reparto_contra_toast = tropieza
+        try:
+            cls.abrir_y_generar(esc, cls.REPORTE)
+        finally:
+            gusto_export.reparto_contra_toast = de_verdad
+        cls.letrero = next(w.value for w in cls.at.warning if "###" in (w.value or ""))
+        cls.amarillos = [w.value for w in cls.at.warning if "###" not in (w.value or "")]
+        cls.dicho = [m.value for m in cls.at.markdown]
+        cls.desplegables = {e.label: e.proto.expanded for e in cls.at.expander}
+
+    def test_el_letrero_cuenta_lo_que_hay_que_ver(self):
+        for frase in ("### ⚠️ 1 persona tiene tips o break premium FUERA del archivo",
+                      "El archivo esta listo, pero a esa persona hay que pagarle a "
+                      "mano: revisa la lista que esta justo abajo de la descarga, con "
+                      "lo que se le debe a cada quien.",
+                      "Ademas hay 40.00 h de registros marcados EXCLUIR que no van en "
+                      "el archivo ni en esa lista.",
+                      "Ademas revisa otras 2 cosas antes de subir."):
+            with self.subTest(frase=frase):
+                self.assertIn(frase, self.letrero)
+        for frase in ("Las demas horas", " 0.00 h", "(s)", "archivos"):
+            self.assertNotIn(frase, self.letrero)
+        self.assertTrue(self.letrero.endswith(
+            "Toast leido el lunes 21 de sep a las 15:12, hora de California: lo que "
+            "se corrija en Toast despues de esa hora no viene en este archivo."))
+
+    def test_el_registro_excluido_con_horas_sale_a_la_vista(self):
+        suyos = [w for w in self.amarillos
+                 if w.startswith("Logina, Marta (Gaslamp Quarter) esta marcado EXCLUIR")]
+        self.assertEqual(len(suyos), 1, self.amarillos)
+        self.assertIn("tiene 40.00 h en este periodo", suyos[0])
+        self.assertIn("#### Antes de subir", self.dicho)
+        # Una vez, a la vista: no se repite plegado entre los informativos.
+        self.assertEqual([m for m in self.dicho if "esta marcado EXCLUIR" in m], [])
+
+    def test_la_explicacion_que_no_se_pudo_armar_sale_a_la_vista(self):
+        suyos = [w for w in self.amarillos if w.startswith("No se pudo armar")]
+        self.assertEqual(suyos, [
+            "No se pudo armar la explicacion de por que el reparto de horas no es el "
+            "de Toast. Los archivos no cambian por esto: las horas, los tips y la "
+            "prima son los de siempre. Si las horas de alguna persona no coinciden "
+            "con Toast columna por columna, no las cambies a mano en Gusto. Avisa a "
+            "quien administra la herramienta."])
+        self.assertNotIn("KeyError", " ".join(self.amarillos + self.dicho))
+        self.assertNotIn("#### Reparto distinto al de Toast", self.dicho)
+        diagnostico = next(d["contenido"] for d in self.descargas
+                           if d["etiqueta"] == "Descargar el diagnostico")
+        self.assertIn("REPARTO DISTINTO AL DE TOAST   NO SE PUDO CALCULAR (KeyError)",
+                      diagnostico)
+
+    def test_el_desplegable_de_informativos_no_afirma_nada_de_lo_que_trae(self):
+        self.assertIn("Avisos informativos (1)", self.desplegables)
+        self.assertEqual([e for e in self.desplegables if "no cambian nada" in e], [])
+        self.assertTrue(any("lo cerro Toast automaticamente" in m for m in self.dicho))
+
+    def test_la_lista_de_quien_solo_tiene_tips_no_habla_de_horas(self):
+        de_retenidos = [e for e in self.desplegables if "Gente que no entra al CSV" in e]
+        self.assertEqual(len(de_retenidos), 1)
+        self.assertTrue(de_retenidos[0].endswith("— 1 · $25.00 de tips"), de_retenidos[0])
+        fila = self.tablas_con("Que hacer")[0].iloc[0]
+        self.assertEqual((fila["Persona"], fila["Horas"], fila["Regular"],
+                          fila["Tips y service charges"]),
+                         ("Nueva, Lola", "0.00", "", "$25.00"))
+        self.assertEqual(fila["Que hacer"],
+                         "pagarle a mano sus tips y avisar a quien administra la "
+                         "herramienta para que ligue su registro")
+
+    def test_el_diagnostico_se_baja_con_la_hora_de_lectura(self):
+        """Como los CSV: dos diagnosticos del mismo periodo no se llaman igual."""
+        nombre = next(d["nombre"] for d in self.descargas
+                      if d["etiqueta"] == "Descargar el diagnostico")
+        self.assertEqual(nombre,
+                         "diagnostico_20260905_20260918_generado_20260921_1512.txt")
+
+
+class TestSiFallaLaGeneracion(PantallaConToastFalso):
+    """Si generar falla, se dice que paso y que hacer; la traza queda plegada."""
+
+    REPORTE = (PantallaConToastFalso.ENCABEZADO_DEL_REPORTE
+               + "Ana Prueba,Taquero,8,0,100,0,0,100\n").encode()
+    QUE_HACER = ("Intentalo otra vez; si vuelve a pasar, abre el detalle tecnico de "
+                 "abajo y mandalo a quien administra la herramienta.")
+
+    @classmethod
+    def setUpClass(cls):
+        cls.preparar_streamlit()
+        poner_el_reloj(en_california(2026, 9, 21, 15, 12), cls.addClassCleanup)
+        esc = cls.esc = toast_falso.Escenario()
+        cls.addClassCleanup(esc.limpiar)
+        ana = esc.empleado("Gaslamp Quarter", "Prueba", "Ana", gusto_id="g00001")
+        esc.turno(ana, SEMANA_1[0], horas=8.0, con_meal=True)
+        cls.abrir_y_generar(esc, cls.REPORTE)
+
+    def generar_con(self, error):
+        def tropieza(*_argumentos, **_opciones):
+            raise error
+        de_verdad = gusto_export.build
+        gusto_export.build = tropieza
+        try:
+            next(b for b in self.at.button if b.label == "Generar").click().run()
+        finally:
+            gusto_export.build = de_verdad
+        return [e.value for e in self.at.error]
+
+    def test_dice_que_paso_y_la_traza_no_queda_a_la_vista(self):
+        rojos = self.generar_con(ZeroDivisionError("un dato que nadie previo"))
+        self.assertIn(f"No se pudieron generar los archivos. {self.QUE_HACER}", rojos)
+        self.assertFalse(self.at.exception, "la traza quedo a la vista")
+        abierto = {e.label: e.proto.expanded for e in self.at.expander}
+        self.assertIs(abierto["Detalle tecnico, para reportar un problema"], False)
+        trazas = [c.value for c in self.at.code if "Traceback" in c.value]
+        self.assertEqual(len(trazas), 1)
+        self.assertIn("ZeroDivisionError: un dato que nadie previo", trazas[0])
+        self.assertNotIn("ZeroDivisionError", " ".join(rojos))
+        # Y no se queda en pantalla el resultado de antes, con sus descargas.
+        self.assertNotIn("resultado", self.at.session_state)
+        self.assertEqual([b.label for b in self.at.get("download_button")], [])
+
+        # Un error que la herramienta ya explica se dice con sus palabras.
+        rojos = self.generar_con(
+            RuntimeError("Toast no respondio despues de 6 intentos"))
+        self.assertIn("No se pudieron generar los archivos: Toast no respondio despues "
+                      f"de 6 intentos. {self.QUE_HACER}", rojos)
 
 
 # ── el resumen de la corrida, para el boton de la pantalla ──
@@ -3782,13 +6858,24 @@ def clase_de_prueba(prueba):
 
 
 def titulo_de_prueba(prueba) -> str:
-    """El nombre de la prueba como frase: los nombres ya dicen que se revisa."""
+    """Como se llama la prueba en el letrero del boton.
+
+    Las que revisan los archivos de la corrida traen su titulo (TITULOS): un
+    tema, no una afirmacion. De las demas se usa el nombre, que ya dice que se
+    revisa, con "Al revisar:" delante para que no se lea como que eso paso.
+    """
+    clase = clase_de_prueba(prueba)
     metodo = getattr(getattr(prueba, "test_case", prueba), "_testMethodName", "")
     if metodo:
-        frase = metodo.removeprefix("test_").replace("_", " ")
-        return frase[:1].upper() + frase[1:]
-    clase = clase_de_prueba(prueba)
-    return f"La preparacion de {clase.__name__}" if clase else nombre_de_prueba(prueba)
+        propio = (getattr(clase, "TITULOS", None) or {}).get(metodo)
+        if propio:
+            return propio
+        return f"Al revisar: {metodo.removeprefix('test_').replace('_', ' ')}"
+    si_no_arranca = getattr(clase, "SI_NO_ARRANCA", None)
+    if si_no_arranca:
+        return si_no_arranca["titulo"]
+    return (f"Al preparar las pruebas de {clase.__name__}" if clase
+            else nombre_de_prueba(prueba))
 
 
 def mensaje_en_palabras(prueba, error, tipo: str) -> str:
@@ -3813,6 +6900,111 @@ def mensaje_en_palabras(prueba, error, tipo: str) -> str:
         dicho = descripcion or (texto.splitlines() or ["fallo"])[0]
     dicho = " ".join(dicho.split())
     return dicho if len(dicho) <= 700 else dicho[:700].rstrip() + "…"
+
+
+class TestSubirConfiguracionEnLaPantalla(PantallaConToastFalso):
+    """Subir en la barra lateral un mapeo y una plantilla mas nuevos.
+
+    Es el camino que hoy existe para que alguien nuevo entre al archivo sin
+    esperar un cambio en el repo, y la lista de quien no entra manda ahi. La
+    casilla conserva el archivo en cada recarga de la pantalla: antes se volvia
+    a escribir y a pedir otra recarga, sin fin, y la pantalla no pasaba de ahi.
+    """
+
+    REPORTE = (PantallaConToastFalso.ENCABEZADO_DEL_REPORTE
+               + "Ana Prueba,Taquero,40,0,100,0,0,100\n"
+                 "Lola Nueva,Taquero,40,0,30,0,0,30\n").encode()
+
+    @classmethod
+    def setUpClass(cls):
+        cls.preparar_streamlit()
+        cls.inicio, cls.fin, _ = toast_payroll.previous_closed_pay_period()
+        esc = cls.esc = toast_falso.Escenario()
+        cls.addClassCleanup(esc.limpiar)
+        ana = esc.empleado("Gaslamp Quarter", "Prueba", "Ana", gusto_id="g00001")
+        cls.lola = esc.empleado("Gaslamp Quarter", "Nueva", "Lola", en_el_mapeo=False)
+        for n in range(5):
+            dia = (cls.inicio + timedelta(days=n)).isoformat()
+            esc.turno(ana, dia, horas=8.0, con_meal=True)
+            esc.turno(cls.lola, dia, horas=8.0, con_meal=True)
+        cls.abrir_y_generar(esc, cls.REPORTE)
+
+    def _casilla(self, nombre):
+        return next(c for c in self.at.sidebar.file_uploader
+                    if c.key == f"cfg_{nombre}")
+
+    def _con_un_renglon_mas(self, nombre, renglon) -> bytes:
+        """El archivo de configuracion de la sesion, con un renglon agregado."""
+        import io
+        ruta = os.path.join(self.at.session_state["dir_config"], nombre)
+        with open(ruta, newline="", encoding="utf-8") as h:
+            lector = csv.DictReader(h)
+            columnas, filas = lector.fieldnames, list(lector)
+        salida = io.StringIO()
+        escritor = csv.DictWriter(salida, fieldnames=columnas)
+        escritor.writeheader()
+        escritor.writerows(filas + [renglon])
+        return salida.getvalue().encode("utf-8")
+
+    def test_el_mismo_archivo_otra_vez_no_es_un_cambio(self):
+        """De esto depende que la pantalla no se recargue sin fin."""
+        aplicar = de_app("aplicar_configuracion_subida")["aplicar_configuracion_subida"]
+        carpeta = tempfile.mkdtemp(prefix="prueba_cfg_")
+        self.addCleanup(shutil.rmtree, carpeta, True)
+        ruta = os.path.join(carpeta, "mapeo.csv")
+        self.assertTrue(aplicar(ruta, b"a,b\n1,2\n"), "un archivo nuevo si es un cambio")
+        self.assertFalse(aplicar(ruta, b"a,b\n1,2\n"),
+                         "el mismo archivo otra vez no es un cambio: si lo fuera, la "
+                         "pantalla pediria otra recarga en cada vuelta")
+        self.assertTrue(aplicar(ruta, b"a,b\n1,3\n"), "otro contenido si es un cambio")
+        with open(ruta, "rb") as h:
+            self.assertEqual(h.read(), b"a,b\n1,3\n")
+
+    def test_subir_mapeo_y_plantilla_nuevos_no_atora_y_la_persona_entra(self):
+        at = self.at
+        self.assertEqual([h["nombre"] for h in at.session_state["resultado"]["held_back"]],
+                         ["Nueva, Lola"], "el escenario parte con Lola fuera del archivo")
+        plantilla = self._con_un_renglon_mas("gusto_template_gaslamp.csv", {
+            "last_name": "Nueva", "first_name": "Lola",
+            "title": "Taquero (Primary)", "gusto_employee_id": "g00009"})
+        mapa = self._con_un_renglon_mas("employee_map.csv", {
+            "toast_guid": self.lola, "toast_location": "Gaslamp Quarter",
+            "toast_name": "Nueva, Lola", "gusto_employee_id": "g00009",
+            "gusto_name": "Nueva, Lola", "confianza": "exacto"})
+
+        # Sin el arreglo, cualquiera de estas dos corridas no termina: la
+        # pantalla se recarga hasta que se acaba el tiempo.
+        self._casilla("gusto_template_gaslamp.csv").set_value(
+            ("gusto_template_gaslamp.csv", plantilla, "text/csv"))
+        at.run(timeout=60)
+        self.assertFalse(at.exception, f"la pantalla trono al subir la plantilla: {at.exception}")
+        self._casilla("employee_map.csv").set_value(("employee_map.csv", mapa, "text/csv"))
+        at.run(timeout=60)
+        self.assertFalse(at.exception, f"la pantalla trono al subir el mapeo: {at.exception}")
+
+        carpeta = at.session_state["dir_config"]
+        with open(os.path.join(carpeta, "employee_map.csv"), "rb") as h:
+            self.assertEqual(h.read(), mapa, "el mapeo subido no quedo guardado")
+        self.assertNotIn("resultado", at.session_state,
+                         "lo generado con el mapeo anterior seguia en pantalla y se "
+                         "podia bajar")
+
+        # La pantalla simulada solo conserva los archivos de la ultima casilla
+        # que se uso; en el navegador el reporte de tips sigue en la suya. Se
+        # vuelve a subir, que ademas es lo que haria quien cambio de plantilla.
+        at.file_uploader[0].set_value([("EmployeeTipTotals.csv", self.REPORTE, "text/csv")])
+        at.run(timeout=60)
+        self.assertFalse(at.exception, f"la pantalla trono al subir el reporte: {at.exception}")
+        generar = next(b for b in at.button if b.label == "Generar")
+        self.assertFalse(generar.disabled, "con el reporte de tips subido se puede generar")
+        generar.click().run(timeout=120)
+        self.assertFalse(at.exception, f"la pantalla trono al volver a generar: {at.exception}")
+        resultado = at.session_state["resultado"]
+        self.assertEqual(resultado["held_back"], [],
+                         "con el mapeo y la plantilla nuevos Lola ya entra al archivo")
+        fila = next(f for f in resultado["by_company"]["tacos-franc-gaslamp-llc"]
+                    if f["gusto_employee_id"] == "g00009")
+        self.assertEqual(fila["regular_hours"], "40.00")
 
 
 class ResultadoConResumen(unittest.TextTestResult):
@@ -3842,10 +7034,18 @@ class ResultadoConResumen(unittest.TextTestResult):
             self._anotar(subtest, err, "falla" if es_falla else "error")
 
     def _anotar(self, prueba, err, tipo):
+        mensaje = mensaje_en_palabras(prueba, err[1], tipo)
+        # Una clase que no pudo ni empezar (unittest no entrega una prueba,
+        # sino un marcador) puede traer dicho que significa eso: el error
+        # crudo queda en la salida tecnica.
+        if not isinstance(prueba, unittest.TestCase):
+            si_no_arranca = getattr(clase_de_prueba(prueba), "SI_NO_ARRANCA", None)
+            if si_no_arranca:
+                tipo, mensaje = si_no_arranca["tipo"], si_no_arranca["mensaje"]
         self.fallas_en_palabras.append({
             "prueba": nombre_de_prueba(prueba),
             "titulo": titulo_de_prueba(prueba),
-            "mensaje": mensaje_en_palabras(prueba, err[1], tipo),
+            "mensaje": mensaje,
             "tipo": tipo,
         })
 

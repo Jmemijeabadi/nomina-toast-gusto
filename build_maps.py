@@ -28,7 +28,8 @@ from collections import Counter, defaultdict
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from toast_payroll import TOAST_TIMEZONE, ToastClient, resolve_locations
+from toast_payroll import (TOAST_TIMEZONE, ToastClient, ahora_en_california,
+                           resolve_locations)
 
 # Cada location de Toast es una EMPRESA distinta en Gusto, con su propio template
 # y su propia nomina ("bonita" = Plaza Bonita = National City). El mapeo vive en
@@ -413,7 +414,10 @@ def main() -> int:
         return 1
 
     tz = ZoneInfo(TOAST_TIMEZONE)
-    end_dt = datetime.combine(date.today() + timedelta(days=1), time.min, tzinfo=tz)
+    # El dia de California, no el del servidor: en la nube el reloj va en UTC y
+    # desde las 4 o 5 de la tarde ya es "manana".
+    end_dt = datetime.combine(ahora_en_california().date() + timedelta(days=1),
+                              time.min, tzinfo=tz)
     start_dt = end_dt - timedelta(days=min(args.days, 30))
 
     employee_rows = []

@@ -27,6 +27,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import traceback
 from datetime import date, timedelta
 
 import pandas as pd
@@ -142,6 +143,21 @@ LEYENDA_DE_COLUMNAS = (
     "archivo va vacia a proposito: si se llenara tambien, la prima se pagaria doble.")
 _HORAS = [t for t, _, u in COLUMNAS_PREVIA if u == "h"]
 _DINERO = [t for t, _, u in COLUMNAS_PREVIA if u == "$"]
+
+
+def fecha_corta(dia, con_anio: bool = False) -> str:
+    """'5 sep' o '5 sep 2026', con el mes en espanol.
+
+    strftime da "Sep" y "Dec", y esos quedaban junto a "lunes 21 de sep" en la
+    misma pantalla.
+    """
+    texto = f"{dia.day} {gusto_export.MESES[dia.month - 1]}"
+    return f"{texto} {dia.year}" if con_anio else texto
+
+
+def cuantos(numero: int, uno: str, varios: str) -> str:
+    """'1 persona' o '3 personas': el numero con su palabra, y no 'persona(s)'."""
+    return f"{numero} {uno if numero == 1 else varios}"
 
 
 def _numero(valor):
@@ -276,6 +292,25 @@ def marco_retenidos(retenidos: list) -> pd.DataFrame:
         columns=COLUMNAS_DE_RETENIDOS)
 
 
+def etiqueta_de_retenidos(retenidos: list) -> str:
+    """'3 · 57.59 h · 1.00 h de prima': lo que dice el desplegable de la lista.
+
+    Sin horas no dice "0.00 h": a quien solo se le deben tips o prima se le
+    deben tips o prima, y eso es lo que se dice.
+    """
+    horas = sum(h["horas"] for h in retenidos)
+    prima = sum(h.get("prima", 0) for h in retenidos)
+    tips = sum(h.get("tips", 0) for h in retenidos)
+    partes = [str(len(retenidos))]
+    if horas > 0.005:
+        partes.append(f"{horas:,.2f} h")
+    elif tips > 0.005:
+        partes.append(f"${tips:,.2f} de tips")
+    if prima > 0.005:
+        partes.append(f"{prima:,.2f} h de prima")
+    return " · ".join(partes)
+
+
 def fuera_del_archivo(retenidos: list) -> tuple:
     """(cuantas personas, cuantas horas) quedaron fuera del archivo.
 
@@ -286,23 +321,24 @@ def fuera_del_archivo(retenidos: list) -> tuple:
     return len(personas), sum(h["horas"] for h in retenidos)
 
 
-def texto_de_lectura(leido_en) -> str:
+def texto_de_lectura(leido_en, archivos: int = 2) -> str:
     """'Toast leido el lunes 30 de nov a las 15:12, hora de California...', o ''.
 
     El archivo es una foto de Toast. Sin la hora de la foto, si alguien corrige
     un turno en Toast despues de generar, nada dice que el archivo ya no
-    corresponde.
+    corresponde. `archivos` es cuantos se generaron.
     """
     if not leido_en:
         return ""
     return (f"Toast leido el {gusto_export.hora_en_palabras(leido_en)}, hora de "
             f"California: lo que se corrija en Toast despues de esa hora no viene "
-            f"en estos archivos.")
+            f"en {'este archivo' if archivos == 1 else 'estos archivos'}.")
 
 
 def texto_del_veredicto(periodo_txt: str, bloqueado: bool, cuadra: bool,
                         pendientes: int, retenidos: list,
-                        lectura: str = "") -> tuple:
+                        lectura: str = "", archivos: int = 2,
+                        horas_excluidas: float = 0.0) -> tuple:
     """(nivel, texto) del letrero de arriba: "error", "warning" o "success".
 
     Con gente fuera del archivo el letrero lo dice primero, con cuantas
@@ -311,9 +347,18 @@ def texto_del_veredicto(periodo_txt: str, bloqueado: bool, cuadra: bool,
     enterarse de que a diez personas habia que pagarles a mano.
 
     `lectura` es la frase de cuando se leyo Toast (texto_de_lectura); va al
-    final del letrero, en los tres casos.
+    final del letrero, en los tres casos. `archivos` es cuantos se generaron:
+    con uno solo no se habla de "los archivos". `horas_excluidas` son las de
+    registros marcados EXCLUIR: no van al archivo ni a la lista de pago a
+    mano, asi que con ellas no se puede decir que todo lo demas si va.
     """
     pie = f"\n\n{lectura}" if lectura else ""
+    uno = archivos == 1
+    listos = "Listo" if uno else "Listos"
+    las_descargas = "la descarga" if uno else "las descargas"
+    cuadran = "Las cuentas cuadran" + (
+        f", sin contar {horas_excluidas:,.2f} h de registros marcados EXCLUIR"
+        if horas_excluidas > 0.005 else "")
 
     if bloqueado:
         if cuadra:
@@ -325,34 +370,103 @@ def texto_del_veredicto(periodo_txt: str, bloqueado: bool, cuadra: bool,
             motivo = ("Hay horas, tips o prima que no se pudieron explicar: el "
                       "archivo saldria incompleto y en Gusto se veria completo. "
                       "Abajo dice cuanto y donde.")
-        return "error", (f"### ❌ No subas estos archivos\nPeriodo {periodo_txt}. "
-                         f"{motivo}{pie}")
+        return "error", (
+            f"### ❌ No subas {'este archivo' if uno else 'estos archivos'}\n"
+            f"Periodo {periodo_txt}. {motivo}{pie}")
 
     personas, horas = fuera_del_archivo(retenidos)
     if personas:
-        cuanto = (f"{personas} persona(s) con {horas:,.2f} h quedaron FUERA del "
-                  f"archivo" if horas > 0.005 else
-                  f"{personas} persona(s) tienen tips o break premium FUERA del "
-                  f"archivo")
+        gente = cuantos(personas, "persona", "personas")
+        if horas > 0.005:
+            # Las horas primero: quien tiene un solo puesto sin renglon no
+            # quedo fuera entero, lo que quedo fuera son esas horas.
+            cuanto = f"{horas:,.2f} h de {gente} quedaron FUERA del archivo"
+            la_lista = "con sus horas regulares, de overtime y dobles"
+        else:
+            cuanto = (f"{gente} {'tiene' if personas == 1 else 'tienen'} tips o "
+                      f"break premium FUERA del archivo")
+            la_lista = "con lo que se le debe a cada quien"
         # El grupo de retenidos ya va contado en `pendientes`.
         otras = pendientes - 1
-        demas = (f" Ademas revisa otras {otras} cosa(s) antes de subir."
-                 if otras > 0 else "")
+        demas = ("" if otras <= 0 else
+                 " Ademas revisa otra cosa antes de subir." if otras == 1 else
+                 f" Ademas revisa otras {otras} cosas antes de subir.")
+        listo = "El archivo esta listo" if uno else "Los archivos estan listos"
+        a_quien = ("a esa persona hay que pagarle" if personas == 1
+                   else "a esas personas hay que pagarles")
+        # "Lo demas si va" solo se puede decir cuando es cierto.
+        lo_demas = (
+            f" Ademas hay {horas_excluidas:,.2f} h de registros marcados EXCLUIR "
+            f"que no van en {'el archivo' if uno else 'los archivos'} ni en esa "
+            f"lista." if horas_excluidas > 0.005 else
+            f" Las demas horas que se leyeron de Toast si van en "
+            f"{'el archivo' if uno else 'los archivos'}.")
         return "warning", (
             f"### ⚠️ {cuanto}\n"
-            f"Periodo {periodo_txt}. Los archivos estan listos, pero a esas "
-            f"personas hay que pagarles a mano: revisa la lista que esta justo "
-            f"abajo de las descargas, con sus horas regulares, de overtime y "
-            f"dobles. Las demas horas de Toast si van en los archivos.{demas}{pie}")
+            f"Periodo {periodo_txt}. {listo}, pero {a_quien} a mano: revisa la "
+            f"lista que esta justo abajo de {las_descargas}, "
+            f"{la_lista}.{lo_demas}{demas}{pie}")
     if pendientes:
         return "warning", (
-            f"### ⚠️ Listos — revisa {pendientes} cosa(s) antes de subir\n"
-            f"Periodo {periodo_txt}. Las cuentas cuadran. Lo que hay que "
-            f"mirar esta justo abajo de las descargas.{pie}")
+            f"### ⚠️ {listos} — revisa {cuantos(pendientes, 'cosa', 'cosas')} "
+            f"antes de subir\n"
+            f"Periodo {periodo_txt}. {cuadran}. Lo que hay que "
+            f"mirar esta justo abajo de {las_descargas}.{pie}")
     return "success", (
-        f"### ✅ Listos para subir a Gusto\n"
-        f"Periodo {periodo_txt}. Las cuentas cuadran y no hay nada "
+        f"### ✅ {listos} para subir a Gusto\n"
+        f"Periodo {periodo_txt}. {cuadran} y no hay nada "
         f"pendiente.{pie}")
+
+
+def huecos_del_cierre(resultado: dict) -> tuple:
+    """(horas, tips, prima) que entraron y no salieron a ningun lado.
+
+    En un solo lugar para que la pantalla principal y el boton de los tests
+    decidan igual si una corrida esta detenida.
+    """
+    horas = (resultado.get("hours_reported", 0.0) - resultado.get("hours_placed", 0.0)
+             - resultado.get("hours_held", 0.0))
+    # Tips: al CSV, retenidos, en cuentas que no son personas, o a mano.
+    tips = (resultado.get("tips_reported", 0.0) - resultado.get("tips_placed", 0.0)
+            - sum((resultado.get("tips_held") or {}).values())
+            - sum((resultado.get("tips_no_persona") or {}).values())
+            - resultado.get("tips_a_mano", 0.0))
+    prima = (resultado.get("premium_reported", 0.0)
+             - resultado.get("premium_placed", 0.0)
+             - resultado.get("premium_held", 0.0))
+    return horas, tips, prima
+
+
+def cierre_cuadra(resultado: dict) -> bool:
+    """Si los tres cierres (horas, tips y prima) quedan dentro de tolerancia.
+
+    Los MISMOS umbrales que el exportador, para que la pantalla no diga que
+    cuadra cuando el exportador cree que no.
+    """
+    horas, tips, prima = huecos_del_cierre(resultado)
+    return (abs(horas) <= gusto_export.TOLERANCIA_HORAS
+            and abs(tips) <= gusto_export.TOLERANCIA_TIPS
+            and abs(prima) <= gusto_export.TOLERANCIA_HORAS)
+
+
+def corrida_detenida(resultado: dict) -> bool:
+    """Si la pantalla dice "No subas estos archivos" de ese resultado.
+
+    El unico candado: un descuadre que la herramienta NO pudo atribuir.
+    """
+    return bool(resultado.get("problems")) or not cierre_cuadra(resultado)
+
+
+# Avisos informativos que no se pueden quedar en el desplegable cerrado del
+# final. No cambian el archivo, pero quien corre la nomina tiene que verlos
+# antes de subirlo: un registro marcado EXCLUIR que trabajo (si es una persona,
+# esas horas se le deben) y una explicacion que no se pudo armar (su seccion
+# no sale, y eso no significa que no haya nada que explicar).
+TIPOS_A_LA_VISTA = ("excluido_con_horas", "explicacion_incompleta")
+
+# Avisos que abren expandido el grupo donde caen: piden una decision que mueve
+# horas de columna, y cerrados se podian pasar por alto.
+TIPOS_QUE_ABREN_SU_GRUPO = ("septimo_dia_por_checada",)
 
 
 # Lo que se dice arriba de la lista de quien trae las horas en otra columna
@@ -360,12 +474,24 @@ def texto_del_veredicto(periodo_txt: str, bloqueado: bool, cuadra: bool,
 # y sin esto lo lee como "horas mal calculadas".
 TEXTO_DEL_REPARTO = (
     "El **total de horas de cada persona es el mismo que en Toast**. Lo que "
-    "cambia es **en que columna caen**, por dos reglas de California que Toast "
-    "no aplica: el **septimo dia seguido** de trabajo en la semana (sabado a "
-    "viernes) se paga completo con prima, las primeras 8 horas como overtime y "
-    "el resto a doble; y lo que pasa de **12 horas en un dia** se paga a doble. "
-    "Toast deja esas horas como regulares o como overtime. Abajo dice, persona "
-    "por persona, cuantas horas cambiaron de columna y por que.")
+    "cambia es **en que columna caen**, casi siempre por dos reglas de "
+    "California que Toast no aplica: el **septimo dia seguido** de trabajo en "
+    "la semana (sabado a viernes) se paga completo con prima, las primeras 8 "
+    "horas como overtime y el resto a doble; y lo que pasa de **12 horas en un "
+    "dia** se paga a doble. Toast deja esas horas como regulares o como "
+    "overtime. Abajo dice, persona por persona, cuantas horas cambiaron de "
+    "columna y por que. **No iguales estas horas a las de Toast a mano en "
+    "Gusto**: el archivo esta bien asi. Si el renglon de alguien dice que "
+    "depende de una checada, eso se decide en \"Antes de subir\" y, si fue un "
+    "error, se corrige en Toast.")
+
+# Cuando la diferencia de alguien no la explica ninguna regla. No deberia
+# pasar; si pasa, no puede quedar como un renglon mas de la tabla.
+TEXTO_DEL_REPARTO_SIN_EXPLICAR = (
+    "Reparto distinto al de Toast: {quienes} horas en otra columna que en Toast "
+    "**sin que lo explique ninguna regla**. En la seccion de abajo su renglon "
+    "dice SIN EXPLICAR. Revisalo contra Toast antes de subir y avisa a quien "
+    "administra la herramienta.")
 
 TEXTO_DEL_REPARTO_A_MANO = (
     "Estas personas **no van en el archivo**: se pagan a mano. Su reparto de la "
@@ -433,12 +559,17 @@ def texto_del_periodo_en_curso() -> str:
             f"partir de esa hora aparece en esta lista.")
 
 
-def letrero_de_tests(resumen, codigo_de_salida: int) -> dict:
+def letrero_de_tests(resumen, codigo_de_salida: int,
+                     detenida: bool = False) -> dict:
     """Que decir despues de correr los tests, en palabras.
 
     `resumen` es lo que deja test_payroll.py al terminar (o None si no llego a
     dejarlo). Devuelve {"nivel", "titulo", "puntos", "nota"}; el nivel es
-    "error", "warning" o "success".
+    "error", "warning" o "success". `detenida` dice si la corrida que esta en
+    pantalla tiene el letrero rojo de "No subas": las pruebas revisan las horas
+    y la forma del archivo, no los tips, asi que pueden pasar todas con la
+    corrida detenida, y un "Todo bien" en verde junto a ese letrero eran dos
+    veredictos opuestos en la misma pantalla.
 
     Antes el letrero era "Hay tests FALLANDO: no corras la nomina" y debajo la
     salida cruda, con la traza. Quien corre la nomina leyo ahi "horas sin
@@ -470,6 +601,15 @@ def letrero_de_tests(resumen, codigo_de_salida: int) -> dict:
             f"({'; '.join(motivos(ajenas))}). No tienen que ver con los archivos "
             f"que generaste." if ajenas else "")
 
+    if fallas and all(f.get("tipo") == "sin_conexion" for f in fallas):
+        # Toast no respondio: no se sabe nada malo de la nomina, solo falta
+        # revisarla. Cada mensaje ya dice que hacer.
+        return {"nivel": "warning",
+                "titulo": "No se pudo hablar con Toast, asi que los archivos "
+                          "todavia no se revisaron",
+                "puntos": motivos([{"motivo": f.get("mensaje")} for f in fallas]),
+                "nota": nota}
+
     if fallas or codigo_de_salida != 0:
         puntos = [f"**{f.get('titulo') or f.get('prueba') or 'Una prueba'}:** "
                   f"{f.get('mensaje') or 'fallo sin dar mas detalle.'}"
@@ -496,10 +636,41 @@ def letrero_de_tests(resumen, codigo_de_salida: int) -> dict:
                 "puntos": [m[0].upper() + m[1:] for m in motivos(sin_revisar)],
                 "nota": nota}
 
+    if detenida:
+        return {"nivel": "warning",
+                "titulo": f"Pasaron las {resumen.get('pasaron', 0)} pruebas, pero "
+                          f"la corrida de la pantalla esta detenida",
+                "puntos": ["La pantalla principal dice **No subas** y eso sigue "
+                           "en pie: que las pruebas pasen no lo cambia. Corrige "
+                           "lo que dice ese letrero rojo y vuelve a generar.",
+                           *(resumen.get("notas") or [])],
+                "nota": nota}
+
     return {"nivel": "success",
             "titulo": f"Todo bien: pasaron las {resumen.get('pasaron', 0)} "
                       f"pruebas",
             "puntos": list(resumen.get("notas") or []), "nota": nota}
+
+
+def aplicar_configuracion_subida(ruta: str, contenido: bytes) -> bool:
+    """Guarda un archivo de configuracion subido; True solo si cambio algo.
+
+    La casilla conserva el archivo en cada recarga de la pantalla. Antes se
+    volvia a escribir y a pedir otra recarga cada vez, sin fin: la pantalla se
+    quedaba dando vueltas hasta que alguien quitaba el archivo de la casilla,
+    y ese es justo el paso al que se manda a quien necesita una plantilla mas
+    nueva. Comparar contra lo que ya esta guardado corta el ciclo: el mismo
+    archivo otra vez no es un cambio.
+    """
+    try:
+        with open(ruta, "rb") as actual:
+            if actual.read() == contenido:
+                return False
+    except FileNotFoundError:
+        pass
+    with open(ruta, "wb") as archivo:
+        archivo.write(contenido)
+    return True
 
 
 def huella_de_entradas(inicio, fin, subidos: dict) -> tuple:
@@ -645,12 +816,17 @@ with st.sidebar:
 
         for nombre, etiqueta in ARCHIVOS_CONFIG.items():
             subido = st.file_uploader(etiqueta, type=["csv"], key=f"cfg_{nombre}")
-            if subido is not None:
-                with open(os.path.join(propios, nombre), "wb") as archivo:
-                    archivo.write(subido.getvalue())
-                get_locations.clear()
-                st.rerun()
             ruta = os.path.join(propios, nombre)
+            if subido is not None and aplicar_configuracion_subida(ruta, subido.getvalue()):
+                # Un mapeo o una plantilla nuevos: lo que la app guardo leyendo
+                # los anteriores ya no sirve, y lo generado con ellos tampoco.
+                # Dejarlo en pantalla seria ofrecer para bajar un archivo armado
+                # con la configuracion que se acaba de reemplazar.
+                get_locations.clear()
+                plantillas_por_sucursal.clear()
+                for llave in ("resultado", "huella", "dir_csv", "periodo_csv"):
+                    st.session_state.pop(llave, None)
+                st.rerun()
             if os.path.exists(ruta):
                 st.caption(f"✅ {nombre}")
 
@@ -689,8 +865,8 @@ with st.sidebar:
             # actualizo a media sesion, los de antes ya no se muestran ni se
             # bajan, asi que tampoco se dan por revisados.
             generados = st.session_state.get("dir_csv")
-            vigentes = ((st.session_state.get("resultado") or {}).get("version")
-                        == gusto_export.VERSION_DEL_RESULTADO)
+            guardado = st.session_state.get("resultado") or {}
+            vigentes = guardado.get("version") == gusto_export.VERSION_DEL_RESULTADO
             if generados and vigentes:
                 entorno["PAYROLL_CSV_DIR"] = generados
                 # El periodo que se genero, que puede no ser el ultimo cerrado.
@@ -712,7 +888,9 @@ with st.sidebar:
             resumen = None
         shutil.rmtree(os.path.dirname(ruta_resumen), ignore_errors=True)
 
-        letrero = letrero_de_tests(resumen, proceso.returncode)
+        letrero = letrero_de_tests(
+            resumen, proceso.returncode,
+            detenida=bool(generados and vigentes and corrida_detenida(guardado)))
         {"error": st.error, "warning": st.warning,
          "success": st.success}[letrero["nivel"]](letrero["titulo"])
         for punto in letrero["puntos"]:
@@ -733,20 +911,20 @@ st.title("Nomina: de Toast a Gusto")
 st.subheader("1. Elige el periodo")
 
 opciones = periodos_recientes()
-etiquetas = [f"{i:%d %b} al {f:%d %b %Y}   ·   cheque {c:%d %b}"
-             for i, f, c in opciones]
+etiquetas = [f"{fecha_corta(i)} al {fecha_corta(f, True)}   ·   "
+             f"cheque {fecha_corta(c)}" for i, f, c in opciones]
 elegido = st.selectbox("Periodo de nomina (sabado a viernes)", range(len(opciones)),
                        format_func=lambda i: etiquetas[i])
 inicio, fin, cheque = opciones[elegido]
 
 columnas = st.columns(3)
-columnas[0].metric("Arranca", f"{inicio:%d %b %Y}")
-columnas[1].metric("Cierra", f"{fin:%d %b %Y}")
-columnas[2].metric("Cheque", f"{cheque:%d %b %Y}")
+columnas[0].metric("Arranca", fecha_corta(inicio, True))
+columnas[1].metric("Cierra", fecha_corta(fin, True))
+columnas[2].metric("Cheque", fecha_corta(cheque, True))
 
 st.caption(texto_del_periodo_en_curso())
 if periodo_abierto(fin):
-    st.warning("Ese periodo todavia no cierra: hay gente fichando y las horas se "
+    st.warning("Ese periodo todavia no cierra: hay gente checando y las horas se "
                "van a mover. Espera al cierre.")
 
 
@@ -792,8 +970,9 @@ if archivos:
     for archivo in archivos:
         rango = fechas_del_nombre(archivo.name)
         if rango and rango != (inicio, fin):
-            st.error(f"**{archivo.name}** es del {rango[0]:%d %b} al {rango[1]:%d %b}, "
-                     f"no del periodo elegido. Bajalo de nuevo con el rango correcto.")
+            st.error(f"**{archivo.name}** es del {fecha_corta(rango[0])} al "
+                     f"{fecha_corta(rango[1])}, no del periodo elegido. Bajalo de "
+                     f"nuevo con el rango correcto.")
             con_problema.append(archivo.name)
             continue
         try:
@@ -882,8 +1061,16 @@ if st.button("Generar", type="primary", disabled=not subidos or bool(con_problem
         st.session_state["huella"] = huella_de_entradas(inicio, fin, subidos)
     except Exception as error:
         st.session_state.pop("resultado", None)
-        st.error(f"Fallo la generacion: {error}")
-        st.exception(error)
+        # Los RuntimeError de la herramienta ya dicen que paso y que hacer; de
+        # cualquier otro error el texto no le sirve a quien corre la nomina.
+        que_paso = (f": {str(error).rstrip('.')}." if isinstance(error, RuntimeError)
+                    else ".")
+        st.error(f"No se pudieron generar los archivos{que_paso} Intentalo otra "
+                 f"vez; si vuelve a pasar, abre el detalle tecnico de abajo y "
+                 f"mandalo a quien administra la herramienta.")
+        # La traza no se pone a la vista: asusta y no dice que hacer.
+        with st.expander("Detalle tecnico, para reportar un problema"):
+            st.code("".join(traceback.format_exception(error)), language="text")
 
 # El resultado se muestra solo si corresponde a lo que hay en pantalla AHORA.
 # Antes bastaba con que coincidiera el periodo: si se cambiaba un reporte de
@@ -927,24 +1114,20 @@ if resultado and vigente:
     # (TIPS_A_MANO). No van al archivo, pero tampoco faltan.
     tips_a_mano = resultado.get("tips_a_mano", 0.0)
     a_mano = resultado.get("tips_a_mano_por_renglon") or []
-    hueco_tips = tips_rep - tips_csv - tips_ret - tips_sin_dueno - tips_a_mano
     horas_ent = resultado.get("hours_reported", 0.0)
     horas_csv = resultado.get("hours_placed", 0.0)
     horas_ret = resultado.get("hours_held", 0.0)
-    hueco_horas = horas_ent - horas_csv - horas_ret
     # La prima tiene su propio cierre: no es parte de las horas trabajadas, y
     # sin cierre una prima perdida no la detenia nada.
     prima_ent = resultado.get("premium_reported", 0.0)
     prima_csv = resultado.get("premium_placed", 0.0)
     prima_ret = resultado.get("premium_held", 0.0)
-    hueco_prima = prima_ent - prima_csv - prima_ret
-    # Los MISMOS umbrales que el exportador, para que la pantalla no diga que
-    # cuadra cuando el exportador cree que no.
-    cuadra = (abs(hueco_horas) <= gusto_export.TOLERANCIA_HORAS
-              and abs(hueco_tips) <= gusto_export.TOLERANCIA_TIPS
-              and abs(hueco_prima) <= gusto_export.TOLERANCIA_HORAS)
-    # El unico candado: un descuadre que la herramienta NO pudo atribuir.
-    bloqueado = bool(resultado["problems"]) or not cuadra
+    # Los huecos de la tabla de abajo son los mismos con los que se decide.
+    hueco_horas, hueco_tips, hueco_prima = huecos_del_cierre(resultado)
+    # Lo decide la misma funcion que usa el boton de los tests, para que ese
+    # boton no diga "Todo bien" de una corrida que aqui esta detenida.
+    cuadra = cierre_cuadra(resultado)
+    bloqueado = corrida_detenida(resultado)
 
     # Lo que pide una decision, agrupado por tipo. Sale de los avisos
     # estructurados, no de leer frases.
@@ -954,8 +1137,19 @@ if resultado and vigente:
     aviso_de_tocados = next(
         (a for a in (resultado.get("avisos") or [])
          if a["tipo"] == "turnos_tocados_despues_del_cierre"), None)
+    # Los informativos que hay que ver antes de subir salen en "Antes de
+    # subir", a la vista. Con la corrida detenida esa seccion no se pinta, asi
+    # que entonces se quedan con los demas.
+    a_la_vista = ([] if bloqueado else
+                  [a for a in (resultado.get("avisos") or [])
+                   if a["tipo"] in TIPOS_A_LA_VISTA])
     informativos = [a for a in (resultado.get("avisos") or [])
-                    if a["nivel"] == "informativo" and a is not aviso_de_tocados]
+                    if a["nivel"] == "informativo" and a is not aviso_de_tocados
+                    and not any(a is visto for visto in a_la_vista)]
+    # Quien trae las horas en otra columna que en Toast, y de ellos, a quien
+    # no se le pudo explicar la diferencia: eso tambien se revisa antes de subir.
+    distintos = resultado.get("reparto_distinto") or []
+    sin_explicar = [e for e in distintos if not e.get("explicado", True)]
 
     # El dinero en renglones de puesto NO primario: todavia no esta comprobado
     # que Gusto lo acepte ahi, asi que es algo a revisar antes de subir. Es la
@@ -979,16 +1173,20 @@ if resultado and vigente:
                      or h.get("prima", 0) > 0.005)
                  and h["nombre"].strip() not in no_personas]
     grupos_pendientes = {a["grupo"] for a in accion} | ({"alta_en_gusto"} if retenidos else set())
-    pendientes = len(grupos_pendientes) + (1 if secundarios else 0)
+    pendientes = (len(grupos_pendientes) + (1 if secundarios else 0)
+                  + len({a["tipo"] for a in a_la_vista})
+                  + (1 if sin_explicar else 0))
 
     st.divider()
 
     # ── 1. veredicto ──
-    periodo_txt = f"{inicio:%d %b} – {fin:%d %b %Y}"
+    periodo_txt = f"{fecha_corta(inicio)} – {fecha_corta(fin, True)}"
     leido_en = resultado.get(gusto_export.CLAVE_HORA_DE_LECTURA)
-    nivel, texto = texto_del_veredicto(periodo_txt, bloqueado, cuadra,
-                                       pendientes, retenidos,
-                                       lectura=texto_de_lectura(leido_en))
+    nivel, texto = texto_del_veredicto(
+        periodo_txt, bloqueado, cuadra, pendientes, retenidos,
+        lectura=texto_de_lectura(leido_en, len(filas_por_empresa)),
+        archivos=len(filas_por_empresa),
+        horas_excluidas=resultado.get("hours_excluded", 0.0))
     {"error": st.error, "warning": st.warning, "success": st.success}[nivel](texto)
     if bloqueado:
         for problema in resultado["problems"]:
@@ -1049,6 +1247,14 @@ if resultado and vigente:
     if pendientes and not bloqueado:
         st.markdown("#### Antes de subir")
 
+        # Primero lo que no es de ningun grupo y no puede quedar plegado.
+        for a in a_la_vista:
+            st.warning(a["texto"])
+        if sin_explicar:
+            st.warning(TEXTO_DEL_REPARTO_SIN_EXPLICAR.format(quienes=(
+                "1 persona trae" if len(sin_explicar) == 1
+                else f"{len(sin_explicar)} personas traen")))
+
         por_grupo = {}
         for a in accion:
             por_grupo.setdefault(a["grupo"], []).append(a)
@@ -1061,12 +1267,9 @@ if resultado and vigente:
             titulo = gusto_export.TITULOS_DE_GRUPO.get(grupo, grupo)
 
             if grupo == "alta_en_gusto":
-                horas_r = sum(h["horas"] for h in retenidos)
-                prima_r = sum(h.get("prima", 0) for h in retenidos)
                 # Abierto, no cerrado: es gente que no cobra si nadie lo ve.
-                with st.expander(f"{icono}  {titulo} — {len(retenidos)} · "
-                                 f"{horas_r:,.2f} h"
-                                 + (f" · {prima_r:,.2f} h de prima" if prima_r > 0.005 else ""),
+                with st.expander(f"{icono}  {titulo} — "
+                                 f"{etiqueta_de_retenidos(retenidos)}",
                                  expanded=True):
                     st.caption(TEXTO_DE_RETENIDOS)
                     st.dataframe(marco_retenidos(retenidos), hide_index=True,
@@ -1090,7 +1293,9 @@ if resultado and vigente:
                         hide_index=True, width="stretch")
                 continue
 
-            with st.expander(f"{icono}  {titulo} — {len(items)}"):
+            with st.expander(f"{icono}  {titulo} — {len(items)}",
+                             expanded=any(a["tipo"] in TIPOS_QUE_ABREN_SU_GRUPO
+                                          for a in items)):
                 for a in items:
                     st.markdown(f"- {a['texto']}")
 
@@ -1116,11 +1321,11 @@ if resultado and vigente:
     # Quien corre la nomina compara el archivo contra Toast columna por
     # columna. A unas pocas personas no les coincide, y no es un error: aqui
     # dice a quien, cuanto y por que, para no tener que adivinarlo.
-    distintos = resultado.get("reparto_distinto") or []
     if distintos and not bloqueado:
         st.markdown("#### Reparto distinto al de Toast")
-        st.markdown(f"**{len(distintos)} persona(s)** traen horas en otra columna "
-                    f"que en Toast. {TEXTO_DEL_REPARTO}")
+        st.markdown(("**1 persona** trae" if len(distintos) == 1
+                     else f"**{len(distintos)} personas** traen")
+                    + f" horas en otra columna que en Toast. {TEXTO_DEL_REPARTO}")
         en_el_archivo = [e for e in distintos if e["donde"] != "a_mano"]
         se_pagan_a_mano = [e for e in distintos if e["donde"] == "a_mano"]
         if en_el_archivo:
@@ -1229,8 +1434,9 @@ if resultado and vigente:
             st.dataframe(marco_tocados(tocados), hide_index=True, width="stretch")
 
     if informativos:
-        with st.expander(f"Avisos informativos ({len(informativos)}) — no cambian "
-                         f"nada de lo que se paga"):
+        # Sin "no cambian nada de lo que se paga": el titulo lo afirmaba de
+        # avisos que adentro decian lo contrario.
+        with st.expander(f"Avisos informativos ({len(informativos)})"):
             for a in informativos:
                 st.markdown(f"- {a['texto']}")
 
@@ -1241,6 +1447,7 @@ if resultado and vigente:
                    "empleados; no trae correos ni telefonos.")
         st.download_button(
             "Descargar el diagnostico", data=reporte,
-            file_name=f"diagnostico_{inicio:%Y%m%d}_{fin:%Y%m%d}.txt",
+            file_name=(f"diagnostico_{gusto_export.marca_del_periodo(inicio, fin)}"
+                       f"{gusto_export.sufijo_de_lectura(leido_en)}.txt"),
             mime="text/plain")
         st.code(reporte, language="text")
