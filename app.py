@@ -20,12 +20,13 @@ los viewers.
 
 from __future__ import annotations
 
-import io
-import csv
+import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from datetime import date, timedelta
 
 import pandas as pd
@@ -224,6 +225,283 @@ def marco_a_mano(a_mano: list) -> pd.DataFrame:
         columns=["Empresa", "Empleado", "Puesto", *_DINERO_A_MANO])
 
 
+# Lo que se le dice a quien opera arriba de la lista de retenidos. Antes decia
+# "hay que darlos de alta en Gusto y volver a generar". No servia: la
+# herramienta no consulta Gusto, lee el mapeo y la plantilla que tiene, asi que
+# darlos de alta alla no los mete al archivo. Y varios ya estaban en Gusto.
+TEXTO_DE_RETENIDOS = (
+    "Lo de esta lista **no va en el archivo**: hay que pagarlo a mano. Las horas "
+    "ya vienen separadas en regulares, de overtime y dobles, y cada renglon dice "
+    "por que no entro y que hacer. Si alguien tiene break premium, tambien se le "
+    "debe: es la prima de sus meal violations. Quien sale porque su registro de "
+    "Toast no esta ligado va a seguir saliendo aqui hasta que se ligue, aunque "
+    "ya este en Gusto: la herramienta no consulta Gusto. Avisa a quien la "
+    "administra.")
+
+COLUMNAS_DE_RETENIDOS = ["Persona", "Sucursal", "Horas", "Regular", "Overtime",
+                         "Doble", "Tips y service charges", "Break premium hrs",
+                         "Por que", "Que hacer"]
+
+
+def marco_retenidos(retenidos: list) -> pd.DataFrame:
+    """La lista de quien no entra al CSV, tal como se pinta.
+
+    A esta gente se le paga a mano, asi que ademas del total van las horas
+    regulares, de overtime y dobles: con solo el total se le puede pagar de
+    menos el overtime. Donde el reparto no se sabe la celda va vacia, no en
+    cero. Es una funcion aparte para poder probarla sin correr la app.
+    """
+    def horas(valor):
+        return "" if valor is None else f"{valor:,.2f}"
+
+    def por_que(h):
+        detalle = (h.get("detalle") or "").strip()
+        if not detalle:
+            return h["motivo"]
+        return f"{h['motivo']}. {detalle[0].upper()}{detalle[1:]}"
+
+    return pd.DataFrame([{
+        "Persona": h["nombre"],
+        "Sucursal": h.get("sucursal", ""),
+        "Horas": f"{h['horas']:,.2f}",
+        "Regular": horas(h.get("regular")),
+        "Overtime": horas(h.get("overtime")),
+        "Doble": horas(h.get("doble")),
+        "Tips y service charges": f"${h['tips']:,.2f}",
+        "Break premium hrs": (f"{h['prima']:,.2f}"
+                              if h.get("prima", 0) > 0.005 else ""),
+        "Por que": por_que(h),
+        "Que hacer": h.get("que_hacer", ""),
+    } for h in sorted(retenidos, key=lambda x: -x["horas"])],
+        columns=COLUMNAS_DE_RETENIDOS)
+
+
+def fuera_del_archivo(retenidos: list) -> tuple:
+    """(cuantas personas, cuantas horas) quedaron fuera del archivo.
+
+    Por registro de Toast y no por nombre: dos personas pueden llamarse igual.
+    """
+    personas = {h.get("toast_guid") or (h["nombre"], h.get("sucursal", ""))
+                for h in retenidos}
+    return len(personas), sum(h["horas"] for h in retenidos)
+
+
+def texto_de_lectura(leido_en) -> str:
+    """'Toast leido el lunes 30 de nov a las 15:12, hora de California...', o ''.
+
+    El archivo es una foto de Toast. Sin la hora de la foto, si alguien corrige
+    un turno en Toast despues de generar, nada dice que el archivo ya no
+    corresponde.
+    """
+    if not leido_en:
+        return ""
+    return (f"Toast leido el {gusto_export.hora_en_palabras(leido_en)}, hora de "
+            f"California: lo que se corrija en Toast despues de esa hora no viene "
+            f"en estos archivos.")
+
+
+def texto_del_veredicto(periodo_txt: str, bloqueado: bool, cuadra: bool,
+                        pendientes: int, retenidos: list,
+                        lectura: str = "") -> tuple:
+    """(nivel, texto) del letrero de arriba: "error", "warning" o "success".
+
+    Con gente fuera del archivo el letrero lo dice primero, con cuantas
+    personas y cuantas horas. Antes decia "Listos" y "las cuentas cuadran", y
+    la lista vivia en un desplegable cerrado: se podia subir el archivo sin
+    enterarse de que a diez personas habia que pagarles a mano.
+
+    `lectura` es la frase de cuando se leyo Toast (texto_de_lectura); va al
+    final del letrero, en los tres casos.
+    """
+    pie = f"\n\n{lectura}" if lectura else ""
+
+    if bloqueado:
+        if cuadra:
+            # Un candado que no es de cuadre (un reporte de la sucursal
+            # equivocada, alguien que necesita los dos reportes): decir "no se
+            # pudieron explicar" mandaria a buscar un descuadre que no existe.
+            motivo = "Hay algo que corregir antes:"
+        else:
+            motivo = ("Hay horas, tips o prima que no se pudieron explicar: el "
+                      "archivo saldria incompleto y en Gusto se veria completo. "
+                      "Abajo dice cuanto y donde.")
+        return "error", (f"### ❌ No subas estos archivos\nPeriodo {periodo_txt}. "
+                         f"{motivo}{pie}")
+
+    personas, horas = fuera_del_archivo(retenidos)
+    if personas:
+        cuanto = (f"{personas} persona(s) con {horas:,.2f} h quedaron FUERA del "
+                  f"archivo" if horas > 0.005 else
+                  f"{personas} persona(s) tienen tips o break premium FUERA del "
+                  f"archivo")
+        # El grupo de retenidos ya va contado en `pendientes`.
+        otras = pendientes - 1
+        demas = (f" Ademas revisa otras {otras} cosa(s) antes de subir."
+                 if otras > 0 else "")
+        return "warning", (
+            f"### ⚠️ {cuanto}\n"
+            f"Periodo {periodo_txt}. Los archivos estan listos, pero a esas "
+            f"personas hay que pagarles a mano: revisa la lista que esta justo "
+            f"abajo de las descargas, con sus horas regulares, de overtime y "
+            f"dobles. Las demas horas de Toast si van en los archivos.{demas}{pie}")
+    if pendientes:
+        return "warning", (
+            f"### ⚠️ Listos — revisa {pendientes} cosa(s) antes de subir\n"
+            f"Periodo {periodo_txt}. Las cuentas cuadran. Lo que hay que "
+            f"mirar esta justo abajo de las descargas.{pie}")
+    return "success", (
+        f"### ✅ Listos para subir a Gusto\n"
+        f"Periodo {periodo_txt}. Las cuentas cuadran y no hay nada "
+        f"pendiente.{pie}")
+
+
+# Lo que se dice arriba de la lista de quien trae las horas en otra columna
+# que en Toast. Quien corre la nomina compara columna por columna contra Toast,
+# y sin esto lo lee como "horas mal calculadas".
+TEXTO_DEL_REPARTO = (
+    "El **total de horas de cada persona es el mismo que en Toast**. Lo que "
+    "cambia es **en que columna caen**, por dos reglas de California que Toast "
+    "no aplica: el **septimo dia seguido** de trabajo en la semana (sabado a "
+    "viernes) se paga completo con prima, las primeras 8 horas como overtime y "
+    "el resto a doble; y lo que pasa de **12 horas en un dia** se paga a doble. "
+    "Toast deja esas horas como regulares o como overtime. Abajo dice, persona "
+    "por persona, cuantas horas cambiaron de columna y por que.")
+
+TEXTO_DEL_REPARTO_A_MANO = (
+    "Estas personas **no van en el archivo**: se pagan a mano. Su reparto de la "
+    "lista de pago a mano tampoco es el de Toast, por las mismas dos reglas:")
+
+COLUMNAS_DEL_REPARTO = ["Persona", "Empresa", "Toast regular", "Toast overtime",
+                        "{} regular", "{} overtime", "{} doble", "Por que"]
+
+
+def marco_reparto(entradas: list, donde: str = "Archivo") -> pd.DataFrame:
+    """Quien trae las horas en otra columna que en Toast, tal como se pinta.
+
+    Las columnas "Archivo" son lo que suman sus renglones del CSV, que es lo
+    que se ve en Gusto. Para quien se paga a mano se llaman "A mano" y traen
+    el reparto de su lista. Es una funcion aparte para poder probarla sin
+    correr la app.
+    """
+    columnas = [c.format(donde) for c in COLUMNAS_DEL_REPARTO]
+
+    def fila(e):
+        nuestro = e.get("archivo") or e["herramienta"]
+        valores = (e["nombre"], NOMBRE_EMPRESA.get(e["empresa"], e["sucursal"]),
+                   f"{e['toast']['regular']:,.2f}", f"{e['toast']['overtime']:,.2f}",
+                   f"{nuestro['regular']:,.2f}", f"{nuestro['overtime']:,.2f}",
+                   f"{nuestro['doble']:,.2f}", e["por_que"])
+        return dict(zip(columnas, valores))
+
+    return pd.DataFrame([fila(e) for e in entradas], columns=columnas)
+
+
+COLUMNAS_DE_TOCADOS = ["Persona", "Sucursal", "Dia del turno", "Horas",
+                       "Que paso", "Cuando"]
+
+
+def marco_tocados(tocados: list) -> pd.DataFrame:
+    """Los turnos creados o editados en Toast despues de cerrado el periodo."""
+    return pd.DataFrame([{
+        "Persona": t["nombre"],
+        "Sucursal": t["sucursal"],
+        "Dia del turno": gusto_export.dia_en_palabras(t["dia"]),
+        "Horas": f"{t['horas']:,.2f}",
+        "Que paso": ("Se creo despues del cierre" if t["que"] == "creado"
+                     else "Se edito despues del cierre"),
+        "Cuando": gusto_export.hora_en_palabras(t["tocado_en"]),
+    } for t in tocados], columns=COLUMNAS_DE_TOCADOS)
+
+
+def periodo_abierto(fin) -> bool:
+    """Si el periodo que termina en `fin` todavia no cierra.
+
+    Con el dia de negocio de California, no con la fecha del servidor: en la
+    nube el reloj va en UTC y daba por cerrado el periodo desde el viernes a
+    las 4 de la tarde, con gente todavia trabajando.
+    """
+    return fin >= toast_payroll.dia_de_negocio()
+
+
+def texto_del_periodo_en_curso() -> str:
+    """Cuando cierra el periodo que esta corriendo, para no buscarlo antes."""
+    inicio, fin, _ = toast_payroll.pay_period_containing(toast_payroll.dia_de_negocio())
+    cierre = toast_payroll.cierre_del_periodo(fin)
+    return (f"El periodo en curso, del {gusto_export.dia_en_palabras(inicio)} al "
+            f"{gusto_export.dia_en_palabras(fin)}, cierra el "
+            f"{gusto_export.hora_en_palabras(cierre)}, hora de California. A "
+            f"partir de esa hora aparece en esta lista.")
+
+
+def letrero_de_tests(resumen, codigo_de_salida: int) -> dict:
+    """Que decir despues de correr los tests, en palabras.
+
+    `resumen` es lo que deja test_payroll.py al terminar (o None si no llego a
+    dejarlo). Devuelve {"nivel", "titulo", "puntos", "nota"}; el nivel es
+    "error", "warning" o "success".
+
+    Antes el letrero era "Hay tests FALLANDO: no corras la nomina" y debajo la
+    salida cruda, con la traza. Quien corre la nomina leyo ahi "horas sin
+    explicar" y entendio que las horas se estaban calculando mal, cuando la
+    diferencia era la gente que se paga a mano. Ahora arriba va que prueba
+    fallo y que hacer, y lo tecnico queda aparte, cerrado.
+    """
+    if not isinstance(resumen, dict):
+        return {"nivel": "error",
+                "titulo": "No se pudieron correr las pruebas",
+                "puntos": ["La revision no termino, asi que no se sabe si todo "
+                           "esta bien. No corras la nomina todavia: abre el "
+                           "detalle tecnico de abajo y mandalo a quien "
+                           "administra la herramienta."],
+                "nota": ""}
+
+    fallas = resumen.get("fallas") or []
+    saltadas = resumen.get("saltadas") or []
+
+    def motivos(pruebas):
+        return list(dict.fromkeys(
+            (s.get("motivo") or "").strip() for s in pruebas if s.get("motivo")))
+
+    sin_revisar = [s for s in saltadas if s.get("verifica_archivos")]
+    ajenas = [s for s in saltadas if not s.get("verifica_archivos")]
+    # Las pruebas de desarrollo se saltan siempre donde no estan los reportes
+    # de referencia. Se dice, con su motivo, pero no como alarma.
+    nota = (f"{len(ajenas)} prueba(s) de desarrollo no se corrieron "
+            f"({'; '.join(motivos(ajenas))}). No tienen que ver con los archivos "
+            f"que generaste." if ajenas else "")
+
+    if fallas or codigo_de_salida != 0:
+        puntos = [f"**{f.get('titulo') or f.get('prueba') or 'Una prueba'}:** "
+                  f"{f.get('mensaje') or 'fallo sin dar mas detalle.'}"
+                  for f in fallas]
+        if not puntos:
+            puntos = ["Las pruebas terminaron con error pero no dijeron cual."]
+        puntos.append(
+            "**Que hacer:** no subas los archivos. Si arriba dice que Toast "
+            "cambio, vuelve a generar y corre los tests otra vez. Si dice otra "
+            "cosa, o vuelve a salir, abre el detalle tecnico de abajo y mandalo "
+            "a quien administra la herramienta.")
+        cuantas = ("1 prueba fallo" if len(fallas) == 1
+                   else f"{len(fallas)} pruebas fallaron" if fallas
+                   else "Las pruebas no terminaron bien")
+        return {"nivel": "error",
+                "titulo": f"{cuantas}: no subas los archivos todavia",
+                "puntos": puntos, "nota": nota}
+
+    if sin_revisar:
+        # Cada motivo ya dice que hacer; lo escribe la prueba que se salto.
+        return {"nivel": "warning",
+                "titulo": "Las reglas de calculo pasaron, pero los archivos "
+                          "todavia no se revisaron",
+                "puntos": [m[0].upper() + m[1:] for m in motivos(sin_revisar)],
+                "nota": nota}
+
+    return {"nivel": "success",
+            "titulo": f"Todo bien: pasaron las {resumen.get('pasaron', 0)} "
+                      f"pruebas",
+            "puntos": list(resumen.get("notas") or []), "nota": nota}
+
+
 def huella_de_entradas(inicio, fin, subidos: dict) -> tuple:
     """Lo que determina un resultado: el periodo y QUE archivos se subieron."""
     archivos = tuple(sorted(
@@ -356,8 +634,6 @@ with st.sidebar:
                    "subas vale para esta sesion; para que quede, hay que "
                    "commitearlo.")
         if not propios:
-            import shutil
-            import tempfile
             propios = tempfile.mkdtemp(prefix="payroll_cfg_")
             for nombre in ARCHIVOS_CONFIG:
                 origen = toast_payroll.data_path(nombre)
@@ -409,26 +685,45 @@ with st.sidebar:
             # apunta a los CSV recien generados, se SALTAN, y unittest devuelve 0
             # cuando algo se salta: el boton decia "todos pasan" sin haber
             # verificado el archivo que se va a subir.
+            # Solo los archivos que armo ESTA version: si la herramienta se
+            # actualizo a media sesion, los de antes ya no se muestran ni se
+            # bajan, asi que tampoco se dan por revisados.
             generados = st.session_state.get("dir_csv")
-            if generados:
+            vigentes = ((st.session_state.get("resultado") or {}).get("version")
+                        == gusto_export.VERSION_DEL_RESULTADO)
+            if generados and vigentes:
                 entorno["PAYROLL_CSV_DIR"] = generados
+                # El periodo que se genero, que puede no ser el ultimo cerrado.
+                entorno["PAYROLL_CSV_PERIODO"] = st.session_state.get("periodo_csv", "")
+            # Los tests dejan aqui que paso, con el mensaje de cada falla. El
+            # letrero sale de ahi y no de leer la salida cruda con trazas.
+            ruta_resumen = os.path.join(tempfile.mkdtemp(prefix="payroll_tests_"),
+                                        "resumen.json")
+            entorno["PAYROLL_RESUMEN_TESTS"] = ruta_resumen
+            entorno["PYTHONIOENCODING"] = "utf-8"
             proceso = subprocess.run([sys.executable, "test_payroll.py"],
-                                     capture_output=True, text=True, env=entorno)
+                                     capture_output=True, text=True, env=entorno,
+                                     encoding="utf-8", errors="replace")
         salida = (proceso.stderr or "") + (proceso.stdout or "")
-        saltados = 0
-        encontrado = re.search(r"skipped=(\d+)", salida)
-        if encontrado:
-            saltados = int(encontrado.group(1))
+        try:
+            with open(ruta_resumen, encoding="utf-8") as lector:
+                resumen = json.load(lector)
+        except (OSError, ValueError):
+            resumen = None
+        shutil.rmtree(os.path.dirname(ruta_resumen), ignore_errors=True)
 
-        if proceso.returncode != 0:
-            st.error("Hay tests FALLANDO: no corras la nomina")
-        elif saltados:
-            st.warning(f"{saltados} test(s) se SALTARON, asi que no esta todo "
-                       f"verificado. Genera los CSV primero y vuelve a correrlos.")
-        else:
-            st.success("Todos los tests pasan, sin saltos")
-        cola = salida.strip().splitlines()[-12:]
-        st.code("\n".join(cola) or "(sin salida)")
+        letrero = letrero_de_tests(resumen, proceso.returncode)
+        {"error": st.error, "warning": st.warning,
+         "success": st.success}[letrero["nivel"]](letrero["titulo"])
+        for punto in letrero["puntos"]:
+            st.markdown(f"- {punto}")
+        if letrero["nota"]:
+            st.caption(letrero["nota"])
+        # La salida cruda, con sus trazas, no se pone a la vista: asusta y no
+        # dice que hacer. Queda aqui para quien tenga que reportar el problema.
+        with st.expander("Detalle tecnico, para reportar un problema"):
+            cola = salida.strip().splitlines()[-40:]
+            st.code("\n".join(cola) or "(sin salida)")
 
 
 # ───────────────────────────── paso 1: periodo ─────────────────────────────
@@ -449,7 +744,8 @@ columnas[0].metric("Arranca", f"{inicio:%d %b %Y}")
 columnas[1].metric("Cierra", f"{fin:%d %b %Y}")
 columnas[2].metric("Cheque", f"{cheque:%d %b %Y}")
 
-if fin >= date.today():
+st.caption(texto_del_periodo_en_curso())
+if periodo_abierto(fin):
     st.warning("Ese periodo todavia no cierra: hay gente fichando y las horas se "
                "van a mover. Espera al cierre.")
 
@@ -572,19 +868,16 @@ if st.button("Generar", type="primary", disabled=not subidos or bool(con_problem
         with st.spinner("Leyendo Toast y calculando…"):
             resultado = gusto_export.build(get_client(), inicio, fin, reportes,
                                            companias=set(subidos))
-        # Los CSV se escriben a un temporal para que los tests del contrato
-        # puedan verificarlos de verdad desde la barra lateral.
-        import csv as _c, tempfile
+        # Los archivos de la corrida se escriben a un temporal para que los
+        # tests de la barra lateral revisen de verdad lo que se genero. Los
+        # escribe la MISMA funcion que usa la linea de comandos. Antes la
+        # pantalla escribia solo los CSV, por su cuenta: faltaba la lista de
+        # retenidos, la prueba que compara contra Toast contaba 0 h retenidas, y
+        # con gente retenida el boton decia en rojo "horas sin explicar".
         destino = tempfile.mkdtemp(prefix="payroll_")
-        marca = f"{inicio:%Y%m%d}_{fin:%Y%m%d}"
-        for empresa, filas in resultado["by_company"].items():
-            slug = empresa.replace("tacos-franc-", "").replace("-llc", "")
-            with open(os.path.join(destino, f"gusto_import_{slug}_{marca}.csv"),
-                      "w", newline="", encoding="utf-8") as h:
-                w = _c.DictWriter(h, fieldnames=gusto_export.GUSTO_COLUMNS,
-                                  extrasaction="ignore")
-                w.writeheader(); w.writerows(filas)
+        escritos = gusto_export.escribir_corrida(resultado, inicio, fin, destino)
         st.session_state["dir_csv"] = destino
+        st.session_state["periodo_csv"] = escritos["marca"]
         st.session_state["resultado"] = resultado
         st.session_state["huella"] = huella_de_entradas(inicio, fin, subidos)
     except Exception as error:
@@ -656,7 +949,13 @@ if resultado and vigente:
     # Lo que pide una decision, agrupado por tipo. Sale de los avisos
     # estructurados, no de leer frases.
     accion = [a for a in (resultado.get("avisos") or []) if a["nivel"] == "accion"]
-    informativos = [a for a in (resultado.get("avisos") or []) if a["nivel"] == "informativo"]
+    # El de los turnos tocados despues del cierre se dice arriba, junto al
+    # veredicto, y no se repite en la lista de informativos.
+    aviso_de_tocados = next(
+        (a for a in (resultado.get("avisos") or [])
+         if a["tipo"] == "turnos_tocados_despues_del_cierre"), None)
+    informativos = [a for a in (resultado.get("avisos") or [])
+                    if a["nivel"] == "informativo" and a is not aviso_de_tocados]
 
     # El dinero en renglones de puesto NO primario: todavia no esta comprobado
     # que Gusto lo acepte ahi, asi que es algo a revisar antes de subir. Es la
@@ -686,27 +985,18 @@ if resultado and vigente:
 
     # ── 1. veredicto ──
     periodo_txt = f"{inicio:%d %b} – {fin:%d %b %Y}"
+    leido_en = resultado.get(gusto_export.CLAVE_HORA_DE_LECTURA)
+    nivel, texto = texto_del_veredicto(periodo_txt, bloqueado, cuadra,
+                                       pendientes, retenidos,
+                                       lectura=texto_de_lectura(leido_en))
+    {"error": st.error, "warning": st.warning, "success": st.success}[nivel](texto)
     if bloqueado:
-        if cuadra:
-            # Un candado que no es de cuadre (un reporte de la sucursal
-            # equivocada, alguien que necesita los dos reportes): decir "no se
-            # pudieron explicar" mandaria a buscar un descuadre que no existe.
-            motivo = "Hay algo que corregir antes:"
-        else:
-            motivo = ("Hay horas, tips o prima que no se pudieron explicar: el "
-                      "archivo saldria incompleto y en Gusto se veria completo. "
-                      "Abajo dice cuanto y donde.")
-        st.error(f"### ❌ No subas estos archivos\nPeriodo {periodo_txt}. {motivo}")
         for problema in resultado["problems"]:
             st.markdown(f"- {problema}")
-    elif pendientes:
-        st.warning(f"### ⚠️ Listos — revisa {pendientes} cosa(s) antes de subir\n"
-                   f"Periodo {periodo_txt}. Las cuentas cuadran. Lo que hay que "
-                   f"mirar esta justo abajo de las descargas.")
-    else:
-        st.success(f"### ✅ Listos para subir a Gusto\n"
-                   f"Periodo {periodo_txt}. Las cuentas cuadran y no hay nada "
-                   f"pendiente.")
+    # Si alguien toco turnos del periodo despues del cierre, un archivo bajado
+    # antes ya no coincide con Toast: se dice aqui, junto a la hora de lectura.
+    if aviso_de_tocados:
+        st.info(aviso_de_tocados["texto"])
 
     # Una corrida de una sola sucursal no es la nomina completa, y el veredicto
     # de arriba no lo dice. Sin esto, "Listos" se lee como "ya acabe".
@@ -740,16 +1030,16 @@ if resultado and vigente:
             if prima > 0.005:
                 resumen += f" · {prima:,.2f} h de break premium"
 
-            buffer = io.StringIO()
-            escritor = csv.DictWriter(buffer, fieldnames=gusto_export.GUSTO_COLUMNS,
-                                      extrasaction="ignore")
-            escritor.writeheader()
-            escritor.writerows(filas)
-            slug = company.replace("tacos-franc-", "").replace("-llc", "")
+            # El texto del archivo sale de gusto_export, igual que el archivo
+            # que revisan los tests: lo que se baja es letra por letra lo que
+            # se reviso. El nombre con el que se baja lleva ademas cuando se
+            # leyo Toast, para distinguir dos descargas del mismo periodo.
             with columna:
                 st.download_button(
-                    f"⬇  {nombre}", data=buffer.getvalue(),
-                    file_name=f"gusto_import_{slug}_{inicio:%Y%m%d}_{fin:%Y%m%d}.csv",
+                    f"⬇  {nombre}", data=gusto_export.csv_de_gusto(filas),
+                    file_name=gusto_export.nombre_de_descarga(
+                        company, gusto_export.marca_del_periodo(inicio, fin),
+                        leido_en),
                     mime="text/csv", type="primary", width="stretch")
                 st.caption(resumen)
         st.caption("Se suben en **Gusto → Pay → Run payroll → Import payroll "
@@ -773,23 +1063,14 @@ if resultado and vigente:
             if grupo == "alta_en_gusto":
                 horas_r = sum(h["horas"] for h in retenidos)
                 prima_r = sum(h.get("prima", 0) for h in retenidos)
+                # Abierto, no cerrado: es gente que no cobra si nadie lo ve.
                 with st.expander(f"{icono}  {titulo} — {len(retenidos)} · "
                                  f"{horas_r:,.2f} h"
-                                 + (f" · {prima_r:,.2f} h de prima" if prima_r > 0.005 else "")):
-                    st.caption("No entran al CSV. Hay que darlos de alta en "
-                               "Gusto y volver a generar, o pagarles aparte. Si "
-                               "tienen break premium, tambien se les debe: es la "
-                               "prima de sus meal violations.")
-                    tabla = pd.DataFrame([{
-                        "Persona": h["nombre"],
-                        "Sucursal": h.get("sucursal", ""),
-                        "Horas": f"{h['horas']:,.2f}",
-                        "Tips y service charges": money(h["tips"]),
-                        "Break premium hrs": (f"{h['prima']:,.2f}"
-                                              if h.get("prima", 0) > 0.005 else ""),
-                        "Por que": h["motivo"],
-                    } for h in sorted(retenidos, key=lambda x: -x["horas"])])
-                    st.dataframe(tabla, hide_index=True, width="stretch")
+                                 + (f" · {prima_r:,.2f} h de prima" if prima_r > 0.005 else ""),
+                                 expanded=True):
+                    st.caption(TEXTO_DE_RETENIDOS)
+                    st.dataframe(marco_retenidos(retenidos), hide_index=True,
+                                 width="stretch")
                 continue
 
             if grupo == "a_mano":
@@ -830,6 +1111,41 @@ if resultado and vigente:
                         f["custom_earning_distributed_service_charges"] or "",
                 } for empresa, f in secundarios]), hide_index=True,
                     width="stretch")
+
+    # ── 3b. reparto distinto al de Toast ──
+    # Quien corre la nomina compara el archivo contra Toast columna por
+    # columna. A unas pocas personas no les coincide, y no es un error: aqui
+    # dice a quien, cuanto y por que, para no tener que adivinarlo.
+    distintos = resultado.get("reparto_distinto") or []
+    if distintos and not bloqueado:
+        st.markdown("#### Reparto distinto al de Toast")
+        st.markdown(f"**{len(distintos)} persona(s)** traen horas en otra columna "
+                    f"que en Toast. {TEXTO_DEL_REPARTO}")
+        en_el_archivo = [e for e in distintos if e["donde"] != "a_mano"]
+        se_pagan_a_mano = [e for e in distintos if e["donde"] == "a_mano"]
+        if en_el_archivo:
+            st.dataframe(marco_reparto(en_el_archivo), hide_index=True,
+                         width="stretch")
+        if se_pagan_a_mano:
+            st.caption(TEXTO_DEL_REPARTO_A_MANO)
+            st.dataframe(marco_reparto(se_pagan_a_mano, "A mano"), hide_index=True,
+                         width="stretch")
+        # En la tabla el "por que" se corta a lo ancho de la celda. Aqui va
+        # completo, en texto, que tambien sirve para copiarlo en un correo.
+        with st.expander("La explicacion de cada persona, en texto",
+                         expanded=True):
+            for e in distintos:
+                nuestro = e.get("archivo") or e["herramienta"]
+                donde = ("en la lista de pago a mano" if e["donde"] == "a_mano"
+                         else "en el archivo")
+                st.markdown(
+                    f"- **{e['nombre']}** "
+                    f"({NOMBRE_EMPRESA.get(e['empresa'], e['sucursal'])}): en Toast "
+                    f"{e['toast']['regular']:,.2f} regulares y "
+                    f"{e['toast']['overtime']:,.2f} de overtime; {donde} "
+                    f"{nuestro['regular']:,.2f} regulares, "
+                    f"{nuestro['overtime']:,.2f} de overtime y "
+                    f"{nuestro['doble']:,.2f} dobles. {e['por_que']}")
 
     # ── 4. asi entra a Gusto ──
     # La vista previa es la seccion principal, no un detalle escondido: es lo
@@ -902,6 +1218,15 @@ if resultado and vigente:
              "Al CSV": f"{prima_csv:,.2f}", "Retenido": f"{prima_ret:,.2f}",
              "A mano": "", "Sin dueño": "", "Sin explicar": f"{hueco_prima:,.2f}"},
         ]), hide_index=True, width="stretch")
+
+    tocados = resultado.get("turnos_tocados_despues_del_cierre") or []
+    if tocados:
+        with st.expander(f"Turnos tocados en Toast despues del cierre "
+                         f"({len(tocados)})"):
+            st.caption("Turnos de este periodo que se crearon o se editaron en "
+                       "Toast despues de que el periodo cerro. Estos archivos ya "
+                       "los traen; un archivo generado antes del cambio, no.")
+            st.dataframe(marco_tocados(tocados), hide_index=True, width="stretch")
 
     if informativos:
         with st.expander(f"Avisos informativos ({len(informativos)}) — no cambian "

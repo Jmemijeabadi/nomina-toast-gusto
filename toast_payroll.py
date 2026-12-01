@@ -53,7 +53,23 @@ MEAL_BREAK_TYPE_GUIDS = {
     "8d8bb4dc-33f2-45fa-868b-87ef685959f5",
     "c6f12e86-cd48-4aa2-8f1a-ad315ee5757c",
 }
-PAID_REST_BREAK_TYPE_GUIDS = {"6cc1e49a-1fe3-49de-8714-559d8cd46b8b"}
+# El segundo es el descanso PAGADO de 10 minutos de la otra sucursal. Estuvo
+# fuera de esta lista hasta el 2026-11-30 y nadie lo noto: un tipo que no esta
+# en ninguna de las dos listas se toma como descanso NO pagado, sin decir nada.
+# Por eso build() ahora avisa cuando aparece un tipo que no conoce.
+PAID_REST_BREAK_TYPE_GUIDS = {
+    "6cc1e49a-1fe3-49de-8714-559d8cd46b8b",
+    "0a094a4a-9df2-42cb-bc07-7c0fb12c05f9",
+}
+# Descansos pagados que se reconocieron DESPUES de que las violaciones de comida
+# ya se decidian de cierta forma. Solo importa en un caso: un turno cerrado al
+# que Toast le deja 0 horas pagables. Ahi el disparador de la violacion cae al
+# tiempo trabajado, y ese tiempo se calculaba descontando este descanso como si
+# no fuera pagado. Se deja exactamente igual a proposito: cambiarlo puede hacer
+# aparecer una hora de prima en un turno asi, y eso es dinero que tiene que
+# decidir una persona, no un cambio de clasificacion. Si se decide que cuente
+# como tiempo trabajado tambien ahi, basta vaciar este conjunto.
+PAID_REST_QUE_EL_DISPARADOR_DESCUENTA = {"0a094a4a-9df2-42cb-bc07-7c0fb12c05f9"}
 
 # Toast autogenera emails tipo <guid>@example.com cuando el empleado se dio de
 # alta sin correo. No sirven para unir con Gusto: hay que mapearlos a mano.
@@ -156,9 +172,74 @@ def pay_period_containing(day: date) -> tuple:
     return start, end, end + timedelta(days=7)
 
 
-def previous_closed_pay_period(today: date | None = None) -> tuple:
-    """El ultimo periodo que ya cerro, que es el que se puede correr."""
-    today = today or date.today()
+# ── el reloj y el dia de negocio ──
+#
+# Toast cambia de dia de negocio a las 4 a.m. de California (el closeoutHour de
+# la cuenta): un turno que cierra a la 1 a.m. del sabado es del viernes. La
+# herramienta corre en la nube con el reloj del servidor en UTC, y preguntarle
+# a ese reloj que dia es daba el periodo por cerrado desde el viernes a las 4
+# de la tarde de California, con gente todavia trabajando.
+HORA_DE_CORTE_DEL_DIA = 4
+
+
+def _reloj_del_sistema() -> datetime:
+    return datetime.now(ZoneInfo(TOAST_TIMEZONE))
+
+
+# El reloj de la herramienta, en un solo lugar para poder ponerle otro en las
+# pruebas:  toast_payroll.reloj = lambda: <el instante que se quiere probar>
+reloj = _reloj_del_sistema
+
+
+def ahora_en_california(ahora: datetime | None = None) -> datetime:
+    """Un instante en hora de California; sin argumento, el de este momento.
+
+    Un datetime sin zona se toma como hora de California, que es como lo
+    escribe quien arma una prueba.
+    """
+    instante = reloj() if ahora is None else ahora
+    zona = ZoneInfo(TOAST_TIMEZONE)
+    if instante.tzinfo is None:
+        return instante.replace(tzinfo=zona)
+    return instante.astimezone(zona)
+
+
+def dia_de_negocio(ahora: datetime | None = None) -> date:
+    """El dia de negocio de California: antes de las 4 a.m. sigue siendo el de ayer.
+
+    Se mira la hora del reloj de pared en vez de restarle cuatro horas al
+    instante: la madrugada en que cambia el horario (2026-11-01) esa resta cae
+    una hora antes o despues y el corte se mueve de las 4 a.m.
+    """
+    local = ahora_en_california(ahora)
+    dia = local.date()
+    if local.hour < HORA_DE_CORTE_DEL_DIA:
+        dia -= timedelta(days=1)
+    return dia
+
+
+def cierre_del_periodo(end_inclusive: date) -> datetime:
+    """Cuando cierra un periodo: el dia siguiente a su ultimo dia, a las 4 a.m.
+
+    Con periodos de sabado a viernes es el sabado a las 4 a.m. de California,
+    el corte del dia de negocio del viernes. Antes de ese momento todavia
+    puede haber gente trabajando un turno del periodo.
+    """
+    return datetime.combine(end_inclusive + timedelta(days=1),
+                            time(HORA_DE_CORTE_DEL_DIA),
+                            tzinfo=ZoneInfo(TOAST_TIMEZONE))
+
+
+def previous_closed_pay_period(today: date | None = None,
+                               ahora: datetime | None = None) -> tuple:
+    """El ultimo periodo que ya cerro, que es el que se puede correr.
+
+    Un periodo cierra cuando termina el dia de negocio de su ultimo dia: el
+    sabado a las 4 a.m. de California, no a la medianoche del servidor.
+    `today`, si se da, es un dia de negocio ya calculado; `ahora` es el
+    instante del que se calcula, para poder probar los bordes.
+    """
+    today = today or dia_de_negocio(ahora)
     start, end, check = pay_period_containing(today)
     while end >= today:
         start -= timedelta(days=PAY_PERIOD_DAYS)
@@ -694,12 +775,24 @@ def audit_time_entry(time_entry: dict, tz_name: str = TOAST_TIMEZONE) -> dict:
         for item in breaks
         if not item["is_paid_rest"] and item["duration_minutes"]
     )
+    # Lo que el disparador de respaldo sigue descontando aunque sea pagado (ver
+    # PAID_REST_QUE_EL_DISPARADOR_DESCUENTA).
+    descuento_del_disparador = sum(
+        (item["duration_minutes"] or 0) / 60.0
+        for item in breaks
+        if item["break_type_guid"] in PAID_REST_QUE_EL_DISPARADOR_DESCUENTA
+        and item["duration_minutes"]
+    )
     if start and end:
-        work_period = max(0.0, elapsed_hours(start, end) - unpaid_break_hours)
+        transcurrido = elapsed_hours(start, end)
+        work_period = max(0.0, transcurrido - unpaid_break_hours)
+        respaldo_del_disparador = max(
+            0.0, transcurrido - unpaid_break_hours - descuento_del_disparador)
     else:
         # Turno abierto: no se puede medir la jornada, asi que no se audita.
         # Sale como excepcion bloqueante en _collect_exceptions.
         work_period = 0.0
+        respaldo_del_disparador = 0.0
 
     # Un break de comida que Toast reporta con missed=True llega con inDate y
     # SIN outDate: no hay salida que marcar porque el descanso no ocurrio. Hay
@@ -712,7 +805,7 @@ def audit_time_entry(time_entry: dict, tz_name: str = TOAST_TIMEZONE) -> dict:
         # bloque de constantes). El disparador son las horas PAGABLES, que es su
         # worked_hours = regularHours + overtimeHours; si Toast no las calculo,
         # cae al tiempo trabajado, igual que ella cae al transcurrido.
-        horas = payable_hours if payable_hours > 0 else work_period
+        horas = payable_hours if payable_hours > 0 else respaldo_del_disparador
 
         if horas > FIRST_MEAL_WAIVER_CEILING_HOURS:
             if not meals:

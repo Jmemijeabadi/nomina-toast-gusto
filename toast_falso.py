@@ -16,6 +16,7 @@ el, asi que lo que se prueba es el camino de verdad y no una pieza aislada.
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import os
 import tempfile
@@ -31,6 +32,22 @@ GUIDS = {
 }
 # Un break de comida valido, del tipo que la cuenta usa de verdad.
 TIPO_MEAL = sorted(toast_payroll.MEAL_BREAK_TYPE_GUIDS)[0]
+
+# Las dos unicas reglas con las que Toast reparte un turno: lo que pasa de 8 h
+# en el dia es overtime, y lo que pasa de 40 h de tiempo recto en la semana
+# tambien. No conoce el septimo dia seguido ni las horas dobles.
+TOAST_HORAS_POR_DIA = 8.0
+TOAST_HORAS_POR_SEMANA = 40.0
+
+
+def fecha_de_toast(valor) -> str:
+    """Un instante como lo escribe Toast: ISO en UTC, con +0000.
+
+    Acepta el texto ya armado o un datetime con zona.
+    """
+    if isinstance(valor, str):
+        return valor
+    return valor.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000+0000")
 
 
 class ClienteFalso:
@@ -80,6 +97,7 @@ class Escenario:
         self._turnos = {}
         self._jobs = {g: [] for g in self._guids.values()}
         self._jobs_vistos = {}
+        self._turnos_vistos = set()
         self._mapa = []          # filas de employee_map.csv
         self._templates = {}     # {company: [fila, ...]}
         self._n = 0
@@ -105,11 +123,15 @@ class Escenario:
     def empleado(self, sucursal, apellido, nombre, *, gusto_id=None,
                  accion="", telefono="", email="", en_template=True,
                  chosen=None, borrado=False, job="Taquero",
-                 person_key="", confirmada=""):
+                 person_key="", confirmada="", en_el_mapeo=True):
         """Agrega un empleado de Toast y, si se pide, su renglon de Gusto.
 
         `person_key` y `confirmada` son las columnas del mapeo que dicen si dos
         registros de Toast son la misma persona y si un humano lo confirmo.
+
+        Con `en_el_mapeo=False` el registro existe en Toast pero el mapeo no
+        tiene fila para el: es la gente nueva, que entro despues de la ultima
+        vez que se armo el mapeo.
         """
         self._n += 1
         guid = f"emp-{self._n:04d}"
@@ -120,14 +142,16 @@ class Escenario:
             "deleted": borrado, "jobReferences": [],
             "externalEmployeeId": "",
         })
-        self._mapa.append({
-            "toast_guid": guid, "toast_location": sucursal,
-            "toast_name": f"{apellido}, {chosen or nombre}",
-            "toast_email": email, "toast_phone": telefono,
-            "person_key": person_key, "persona_confirmada": confirmada,
-            "gusto_employee_id": gusto_id or "", "gusto_name": "",
-            "confianza": "exacto" if gusto_id else "", "accion": accion, "nota": "",
-        })
+        if en_el_mapeo:
+            self._mapa.append({
+                "toast_guid": guid, "toast_location": sucursal,
+                "toast_name": f"{apellido}, {chosen or nombre}",
+                "toast_email": email, "toast_phone": telefono,
+                "person_key": person_key, "persona_confirmada": confirmada,
+                "gusto_employee_id": gusto_id or "", "gusto_name": "",
+                "confianza": "exacto" if gusto_id else "", "accion": accion,
+                "nota": "",
+            })
         if gusto_id and en_template:
             self.renglon_de_gusto(sucursal, apellido, nombre, gusto_id,
                                   job=job, primario=True)
@@ -144,8 +168,19 @@ class Escenario:
         })
 
     def turno(self, guid_empleado, dia, *, horas=8.0, job="Taquero",
-              con_meal=False, sucursal=None):
-        """Un turno. `dia` es 'YYYY-MM-DD'."""
+              con_meal=False, sucursal=None, overtime=None, creado=None,
+              modificado=None):
+        """Un turno. `dia` es 'YYYY-MM-DD'.
+
+        Sin `overtime`, Toast marca todas las horas como regulares, que es
+        como han armado sus turnos las pruebas de siempre. Con `overtime`,
+        esas horas van en overtimeHours y el resto en regularHours: es lo que
+        Toast entrega de verdad, turno por turno.
+
+        `creado` y `modificado` son el createdDate y el modifiedDate del
+        turno (un datetime con zona, o el texto como lo manda Toast). Si no se
+        dan, el turno no los trae.
+        """
         loc = self._guids[sucursal] if sucursal else next(
             g for g, lista in self._empleados.items()
             if any(e["guid"] == guid_empleado for e in lista))
@@ -171,8 +206,15 @@ class Escenario:
                 "outDate": f"{dia}T20:32:00.000+0000",
                 "paid": False, "missed": False, "waived": False, "deleted": False,
             }]
+        # Cada turno con su propio guid, tambien si la misma persona ficha dos
+        # veces el mismo dia en el mismo puesto: el exportador quita los turnos
+        # repetidos por guid, y dos checadas distintas no son un repetido.
+        guid_turno = f"te-{guid_empleado}-{dia}-{job}"
+        if guid_turno in self._turnos_vistos:
+            guid_turno = f"{guid_turno}-{len(self._turnos_vistos)}"
+        self._turnos_vistos.add(guid_turno)
         turno = {
-            "guid": f"te-{guid_empleado}-{dia}-{job}",
+            "guid": guid_turno,
             "businessDate": int(d.strftime("%Y%m%d")), "deleted": False,
             "inDate": inicio_dt.strftime("%Y-%m-%dT%H:%M:%S.000+0000"),
             "outDate": fin_dt.strftime("%Y-%m-%dT%H:%M:%S.000+0000"),
@@ -181,8 +223,71 @@ class Escenario:
             "employeeReference": {"guid": guid_empleado},
             "jobReference": {"guid": jguid},
         }
+        if overtime is not None:
+            turno["regularHours"] = round(horas - overtime, 2)
+            turno["overtimeHours"] = overtime
+        if creado is not None:
+            turno["createdDate"] = fecha_de_toast(creado)
+        if modificado is not None:
+            turno["modifiedDate"] = fecha_de_toast(modificado)
         self._turnos.setdefault((loc, d.strftime("%Y%m%d")), []).append(turno)
         return turno
+
+    def semana(self, guid_empleado, primer_dia, horas_por_dia, **opciones):
+        """Una semana laboral, un turno por dia, repartida como la reparte Toast.
+
+        `primer_dia` es el sabado ('YYYY-MM-DD') y `horas_por_dia` las horas de
+        cada dia, de sabado a viernes; un 0 es un dia sin turno. Cada turno
+        sale con el regularHours y el overtimeHours que Toast le pondria: mas
+        de 8 h en el dia, o mas de 40 h de tiempo recto en la semana, contadas
+        en orden. Es para comparar el reparto de la herramienta contra el de
+        Toast con casos medidos, sin tener que calcular a mano cada turno.
+        """
+        inicio = date.fromisoformat(primer_dia)
+        rectas = 0.0
+        turnos = []
+        for n, horas in enumerate(horas_por_dia):
+            if horas <= 0:
+                continue
+            regulares = min(horas, TOAST_HORAS_POR_DIA,
+                            max(0.0, TOAST_HORAS_POR_SEMANA - rectas))
+            rectas += regulares
+            turnos.append(self.turno(
+                guid_empleado, (inicio + timedelta(days=n)).isoformat(),
+                horas=horas, overtime=round(horas - regulares, 2), **opciones))
+        return turnos
+
+    def descanso(self, turno, tipo, *, minutos=10, a_las=1.0):
+        """Le agrega a un turno un descanso de ese tipo.
+
+        `tipo` es el guid del tipo de descanso (None: Toast no dice el tipo),
+        `minutos` cuanto duro (None: sin hora de salida) y `a_las` a cuantas
+        horas de haber entrado empezo.
+        """
+        entrada = datetime.strptime(turno["inDate"], "%Y-%m-%dT%H:%M:%S.000%z")
+        empieza = entrada + timedelta(hours=a_las)
+        descanso = {
+            "guid": f"b-{turno['guid']}-{len(turno['breaks'])}",
+            "breakType": {"guid": tipo} if tipo else None,
+            "inDate": fecha_de_toast(empieza),
+            "outDate": (fecha_de_toast(empieza + timedelta(minutes=minutos))
+                        if minutos is not None else None),
+            "missed": False, "waived": False, "deleted": False,
+        }
+        turno["breaks"].append(descanso)
+        return descanso
+
+    def repetir_turno(self, turno, dia):
+        """Hace que Toast devuelva ese MISMO turno tambien al pedir otro dia.
+
+        `dia` es 'YYYY-MM-DD'. El turno es el mismo, con su guid: es lo que
+        pasaria si la consulta por dia lo trajera dos veces.
+        """
+        guid_empleado = turno["employeeReference"]["guid"]
+        loc = next(g for g, lista in self._empleados.items()
+                   if any(e["guid"] == guid_empleado for e in lista))
+        self._turnos.setdefault(
+            (loc, date.fromisoformat(dia).strftime("%Y%m%d")), []).append(turno)
 
     # ── correr ──
 
@@ -226,9 +331,14 @@ class Escenario:
                                     "gusto_title": job, "confianza": "exacto"})
         return ruta_mapa
 
-    def correr(self, inicio, fin, tip_reports=None, companias=None):
-        """Corre gusto_export.build contra este escenario."""
-        import gusto_export
+    @contextlib.contextmanager
+    def configuracion(self):
+        """Mientras dure, la herramienta lee el mapeo y los templates de aqui.
+
+        Entrega el cliente de mentiras de este escenario. Sirve para todo lo que
+        no es build(): escribir los archivos de una corrida, cuadrarlos contra
+        Toast, correr la linea de comandos.
+        """
         self._escribir()
         # DATA_DIR se lee del entorno al IMPORTAR el modulo, asi que poner la
         # variable de entorno aqui llega tarde: hay que mover el atributo.
@@ -237,12 +347,25 @@ class Escenario:
         toast_payroll.DATA_DIR = self._dir
         toast_payroll.EMPLOYEE_MAP_PATH = ""
         try:
-            cliente = ClienteFalso(self._empleados, self._turnos, self._jobs)
-            return gusto_export.build(cliente, inicio, fin, tip_reports or {},
-                                      companias=companias)
+            yield ClienteFalso(self._empleados, self._turnos, self._jobs)
         finally:
             toast_payroll.DATA_DIR = anterior_dir
             toast_payroll.EMPLOYEE_MAP_PATH = anterior_mapa
+
+    def correr(self, inicio, fin, tip_reports=None, companias=None):
+        """Corre gusto_export.build contra este escenario."""
+        import gusto_export
+        with self.configuracion() as cliente:
+            return gusto_export.build(cliente, inicio, fin, tip_reports or {},
+                                      companias=companias)
+
+    def cuadre(self, directorio, inicio, fin):
+        """Compara unos archivos ya escritos contra este Toast, como el boton
+        de los tests. Lo que Toast "tiene hoy" es el escenario como este en
+        ese momento: si se le agrega un turno despues de generar, Toast cambio."""
+        import gusto_export
+        with self.configuracion() as cliente:
+            return gusto_export.cuadre_contra_toast(cliente, directorio, inicio, fin)
 
     def limpiar(self):
         import shutil

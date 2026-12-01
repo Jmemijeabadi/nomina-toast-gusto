@@ -42,6 +42,13 @@ DAILY_DT_THRESHOLD = 12.0
 WEEKLY_OT_THRESHOLD = 40.0
 SEVENTH_DAY_OT_HOURS = 8.0
 
+# Como se llama cada regla en el resultado de compute_overtime. Estas dos son
+# las que Toast NO aplica: quien explica por que el reparto de una persona no
+# es el de Toast las reconoce por su nombre, asi que el nombre va en un solo
+# lugar.
+RULE_SEVENTH_DAY = "7mo dia consecutivo"
+RULE_DAILY_DOUBLE = "diaria >12h"
+
 
 def parse_business_date(value: str | date) -> date:
     """Toast entrega businessDate como 'YYYYMMDD'."""
@@ -71,14 +78,20 @@ def split_seventh_day(hours: float) -> tuple:
     return 0.0, overtime, double
 
 
-def is_seventh_consecutive_day(day: date, worked_days: set) -> bool:
+def is_seventh_consecutive_day(day: date, worked_days: set,
+                               start_weekday: int = WORKWEEK_START_WEEKDAY) -> bool:
     """True si `day` es el 7mo dia trabajado de una racha de 7 en su semana laboral.
 
     La racha se cuenta DENTRO de la semana laboral: el derecho del 7mo dia nace
     de trabajar los siete dias de una misma semana laboral, no de siete dias
     consecutivos cualesquiera a caballo de dos semanas.
+
+    `start_weekday` tiene que ser el mismo con el que compute_overtime arma las
+    semanas. Antes aqui se usaba siempre el default, asi que con otro inicio de
+    semana las 40 horas se median en una semana y el septimo dia en otra. No
+    llego a afectar porque el inicio siempre ha sido sabado, que es el default.
     """
-    week = workweek_start(day)
+    week = workweek_start(day, start_weekday)
     week_days = {week + timedelta(days=i) for i in range(7)}
     return week_days.issubset(worked_days) and day == week + timedelta(days=6)
 
@@ -115,12 +128,12 @@ def compute_overtime(person_days: dict, start_weekday: int = WORKWEEK_START_WEEK
                 if hours <= 0:
                     daily[day] = (0.0, 0.0, 0.0, "sin horas")
                     continue
-                if is_seventh_consecutive_day(day, worked):
+                if is_seventh_consecutive_day(day, worked, start_weekday):
                     straight, overtime, double = split_seventh_day(hours)
-                    rule = "7mo dia consecutivo"
+                    rule = RULE_SEVENTH_DAY
                 else:
                     straight, overtime, double = split_daily(hours)
-                    rule = ("diaria >12h" if double else
+                    rule = (RULE_DAILY_DOUBLE if double else
                             "diaria >8h" if overtime else "recto")
                 daily[day] = (straight, overtime, double, rule)
 

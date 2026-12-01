@@ -44,6 +44,18 @@ Reglas duras:
     de mesas grandes, que es salario y no tip. NO son meal violations.
   - Ninguna fila cruza empresas: cada location es una LLC distinta.
   - Si algo queda sin mapear, no se escribe nada.
+
+Archivos que deja una corrida (escribir_corrida, la misma funcion para la linea
+de comandos y para la pantalla):
+
+  gusto_import_<empresa>_<periodo>.csv   lo que se sube a Gusto
+  retenidos_<periodo>.csv                quien no entra al CSV y se paga a mano,
+                                         con sus horas regulares, de overtime y
+                                         dobles
+  corrida_<periodo>.json                 cuantas horas se leyeron de Toast por
+                                         sucursal; con eso cuadre_contra_toast
+                                         distingue "Toast cambio despues de
+                                         generar" de "faltan horas"
 """
 
 from __future__ import annotations
@@ -52,12 +64,16 @@ import argparse
 import csv
 import hashlib
 import io
+import json
 import os
+import statistics
 import sys
 import unicodedata
 from collections import defaultdict
 from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
+import build_maps
 import ca_overtime
 import toast_payroll
 from toast_payroll import (FIRST_MEAL_WAIVER_CEILING_HOURS, GUSTO_COMPANIES,
@@ -73,10 +89,12 @@ from toast_payroll import (FIRST_MEAL_WAIVER_CEILING_HOURS, GUSTO_COMPANIES,
 # version anterior se seguia mostrando y descargando debajo de las reglas
 # nuevas. Con la gratuity de Bonita habria pasado: el CSV guardado la traia y la
 # pantalla nueva decia que iba vacia. Sale del codigo mismo para que nadie
-# tenga que acordarse de cambiarla.
+# tenga que acordarse de cambiarla. build_maps entra desde que la lista de
+# retenidos usa su comparacion de nombres para decir a quien se parece alguien.
 def _version_del_codigo() -> str:
     huella = hashlib.sha256()
-    for fuente in (__file__, ca_overtime.__file__, toast_payroll.__file__):
+    for fuente in (__file__, ca_overtime.__file__, toast_payroll.__file__,
+                   build_maps.__file__):
         with open(fuente, "rb") as h:
             huella.update(h.read())
     return huella.hexdigest()[:12]
@@ -124,6 +142,8 @@ GRUPOS_DE_AVISO = {
     "sucursal_sin_empresa_sin_horas":  "sucursal",
     "retenido_sin_alta":               "alta_en_gusto",
     "retenido_tips_sin_identidad":     "alta_en_gusto",
+    "registro_sin_ligar_sin_horas":    "alta_en_gusto",
+    "excluido_con_horas":              "identidad",
     "confirmar_identidad":             "identidad",
     "retenido_homonimo":               "identidad",
     "persona_en_empresa_sin_procesar": "identidad",
@@ -139,7 +159,13 @@ GRUPOS_DE_AVISO = {
     "turnos_sin_job":                  "jobs",
     "turno_sin_clock_out":             "turnos",
     "turno_auto_cerrado":              "turnos",
+    "turno_cerrado_en_cero":           "turnos",
+    "turnos_repetidos":                "turnos",
+    "septimo_dia_por_checada":         "turnos",
+    "turnos_tocados_despues_del_cierre": "turnos",
     "descansos_no_tomados":            "descansos",
+    "descanso_de_tipo_desconocido":    "descansos",
+    "explicacion_incompleta":          "config",
     "cuadre_horas":                    "cuadre",
     "cuadre_tips":                     "cuadre",
     "cuadre_prima":                    "cuadre",
@@ -418,6 +444,769 @@ def blank_or(value: float, decimals: int = 2) -> str:
     return f"{value:.{decimals}f}" if value else ""
 
 
+# ── piezas chicas que comparten build(), los archivos de la corrida y el cuadre ──
+
+DIAS_DE_LA_SEMANA = ("lunes", "martes", "miercoles", "jueves", "viernes",
+                     "sabado", "domingo")
+MESES = ("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct",
+         "nov", "dic")
+
+# Un turno CERRADO que vale 0 h pagables y duro mas que esto se avisa. Una
+# checada de segundos es alguien que se equivoco de boton y no se le debe nada;
+# media hora en cero es trabajo que Toast no esta contando, y sin aviso esa
+# persona cobra de menos sin que nadie lo vea.
+MINUTOS_DE_UN_TURNO_EN_CERO = 5
+
+
+def dia_en_palabras(dia) -> str:
+    """'20260907' -> 'lunes 7 de sep'.
+
+    Toast entrega el dia como YYYYMMDD, y asi no lo lee quien corre la nomina.
+    """
+    fecha = ca_overtime.parse_business_date(dia)
+    return (f"{DIAS_DE_LA_SEMANA[fecha.weekday()]} {fecha.day} de "
+            f"{MESES[fecha.month - 1]}")
+
+
+def instante_en_california(valor) -> datetime | None:
+    """Un datetime o su texto ISO, en hora de California; None si no es fecha.
+
+    Con zona se convierte a la del restaurante; sin zona se deja como viene.
+    """
+    if isinstance(valor, str):
+        try:
+            valor = datetime.fromisoformat(valor)
+        except ValueError:
+            return None
+    if not isinstance(valor, datetime):
+        return None
+    if valor.tzinfo is not None:
+        valor = valor.astimezone(ZoneInfo(toast_payroll.TOAST_TIMEZONE))
+    return valor
+
+
+def hora_en_palabras(valor) -> str:
+    """Un instante como lo lee una persona: 'sabado 28 de nov a las 16:05'.
+
+    Acepta un datetime o su texto ISO, y si trae zona lo pasa a hora de
+    California, que es la del restaurante. Cualquier otro texto se devuelve
+    tal cual: quien lo escribio ya lo dijo a su manera.
+    """
+    instante = instante_en_california(valor)
+    if instante is None:
+        return str(valor)
+    return f"{dia_en_palabras(instante.date())} a las {instante:%H:%M}"
+
+
+def duracion_en_palabras(minutos: float) -> str:
+    """95.4 -> '1 h 35 min'; 12 -> '12 min'."""
+    total = int(round(minutos))
+    horas, resto = divmod(total, 60)
+    if horas and resto:
+        return f"{horas} h {resto} min"
+    return f"{horas} h" if horas else f"{resto} min"
+
+
+def instante_de_toast(texto) -> datetime | None:
+    """Una fecha de Toast en hora de California; None si no viene o no se entiende.
+
+    Es para createdDate y modifiedDate, que no deciden nada de lo que se paga:
+    si un dia Toast los manda en otro formato se pierde el aviso que sale de
+    ellos, no la nomina.
+    """
+    try:
+        return toast_payroll.to_local_dt(texto)
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
+def turnos_vivos_sin_repetir(entries: list) -> tuple:
+    """(turnos sin los borrados y con cada guid una sola vez, los que sobraban).
+
+    La consulta a Toast es un dia por llamada. Si Toast devolviera el mismo
+    turno en dos dias, sin esto se contaria dos veces: horas pagadas doble y
+    overtime de mas. Se queda el primero que llega, que es el del dia en que
+    arranco el turno. Un turno sin guid no se puede comparar y se deja pasar.
+    """
+    vistos = set()
+    vivos, repetidos = [], []
+    for turno in entries:
+        if turno.get("deleted"):
+            continue
+        guid = turno.get("guid")
+        if guid:
+            if guid in vistos:
+                repetidos.append(turno)
+                continue
+            vistos.add(guid)
+        vivos.append(turno)
+    return vivos, repetidos
+
+
+def reparto_que_suma(horas: float, partes: dict | None) -> dict:
+    """Regular, overtime y doble a dos decimales que suman exactamente `horas`.
+
+    Es para la lista de quien se paga a mano: tres numeros que no suman el
+    total dejan a quien captura sin saber cual creer. Cada parte se redondea y
+    el centesimo que sobre o falte va a la mas grande, que es donde menos pesa.
+
+    Devuelve None en las tres cuando no hay reparto que afirmar (sin horas, o
+    partes que no cuadran con el total): esa celda va VACIA y no en cero, porque
+    un cero dice "no tuvo overtime" y eso no lo calculo nadie.
+    """
+    vacio = {"regular": None, "overtime": None, "doble": None}
+    total = round(horas, 2)
+    if not partes or total <= 0.005:
+        return vacio
+    crudas = {"regular": partes.get("regular", 0.0),
+              "overtime": partes.get("overtime", 0.0),
+              "doble": partes.get("double", 0.0)}
+    if abs(sum(crudas.values()) - horas) > 0.02:
+        return vacio
+    centesimos = {k: int(round(v * 100)) for k, v in crudas.items()}
+    mayor = max(crudas, key=crudas.get)
+    centesimos[mayor] += int(round(total * 100)) - sum(centesimos.values())
+    return {k: v / 100 for k, v in centesimos.items()}
+
+
+def frase_del_reparto(fila: dict) -> str:
+    """' (40.00 regulares, 3.59 de overtime)' para un aviso; '' si no se sabe."""
+    if fila.get("regular") is None:
+        return ""
+    extra = [(fila["overtime"], "de overtime"), (fila["doble"], "dobles")]
+    if not any(horas > 0.005 for horas, _ in extra):
+        return " (todas regulares)"
+    partes = [f"{fila['regular']:.2f} regulares"] if fila["regular"] > 0.005 else []
+    partes += [f"{horas:.2f} {que}" for horas, que in extra if horas > 0.005]
+    return " (" + ", ".join(partes) + ")"
+
+
+def reparto_en_columnas(fila: dict) -> str:
+    """'reg 40.00  OT 3.59  DT 0.00' para la linea de comandos y el diagnostico."""
+    if fila.get("regular") is None:
+        # Sin horas no hay nada que repartir; con horas, se dice que falta.
+        return "" if fila.get("horas", 0) <= 0.005 else "reparto sin calcular"
+    return (f"reg {fila['regular']:.2f}  OT {fila['overtime']:.2f}  "
+            f"DT {fila['doble']:.2f}")
+
+
+def tiene_algo_retenido(fila: dict) -> bool:
+    """Si una fila de retenidos trae algo que pagar: horas, tips o prima."""
+    return (fila["horas"] > 0.005 or fila["tips"] > 0.005
+            or fila.get("prima", 0) > 0.005)
+
+
+# ── por que el reparto de una persona no es el de Toast ──
+#
+# El total de horas de cada persona es el de Toast. Lo que cambia en unas pocas
+# es en que columna caen, porque ca_overtime aplica dos reglas de California
+# que Toast no aplica: el septimo dia seguido de la semana laboral (las primeras
+# 8 h a 1.5x y el resto a 2x) y el doble arriba de 12 h en un dia. Quien corre
+# la nomina compara columna por columna contra Toast, y sin esta explicacion lo
+# lee como "horas mal calculadas". Paso con el periodo 2026-11-14/27.
+
+# Cuanto tiene que diferir una columna para que valga la pena explicarlo.
+TOLERANCIA_DEL_REPARTO = 0.02
+
+# Un dia con menos de esto trabajado es una checada, no una jornada. El motor lo
+# cuenta igual como dia trabajado, y esta bien que no adivine; pero si esa
+# checada es la que completa los siete dias de la semana, de ella depende que
+# todo el septimo dia se pague con prima. Medido: checadas de 36 a 108 segundos
+# en el dia libre movieron de 5 a 14 horas de regular a overtime en dos
+# personas. Eso se le pregunta a quien corre la nomina.
+MINUTOS_DE_UNA_CHECADA_CORTA = 15
+
+# La tercera razon por la que el reparto puede no ser el de Toast: Toast
+# calcula cada registro de empleado por separado y la herramienta suma los de
+# una misma persona. No es una regla del motor, asi que su nombre vive aqui.
+REGLA_VARIOS_REGISTROS = "varios registros de Toast"
+
+# Las tres columnas de horas, en el orden en que una hora "sube" de una a otra.
+COLUMNAS_DE_HORAS = ("regular", "overtime", "doble")
+
+
+def minutos_en_palabras(minutos: float) -> str:
+    """Como duracion_en_palabras, pero una checada de segundos no dice '0 min'."""
+    return "menos de 1 min" if minutos < 0.5 else duracion_en_palabras(minutos)
+
+
+def frase_de_movimientos(movimientos: list) -> str:
+    """'8.00 h pasan de regular a overtime y 3.86 h de overtime a doble'."""
+    partes = [f"{m['horas']:.2f} h {'pasan ' if i == 0 else ''}de {m['de']} a {m['a']}"
+              for i, m in enumerate(movimientos)]
+    if len(partes) <= 1:
+        return "".join(partes)
+    return ", ".join(partes[:-1]) + " y " + partes[-1]
+
+
+def frase_de_checadas(checadas: list) -> str:
+    """'la checada de 1 min del jueves 19 de nov'; con varias, las dice todas."""
+    dichas = [f"de {minutos_en_palabras(c['minutos'])} del {dia_en_palabras(c['dia'])}"
+              for c in checadas]
+    if len(dichas) == 1:
+        return f"la checada {dichas[0]}"
+    return "las checadas " + ", ".join(dichas[:-1]) + " y " + dichas[-1]
+
+
+def septimos_dias(calculo: dict, horas_de_la_persona: dict, start: date,
+                  end_inclusive: date) -> list:
+    """Los septimos dias que el motor le aplico a una persona dentro del periodo.
+
+    `calculo` es lo que devolvio compute_overtime para esa persona y
+    `horas_de_la_persona` sus horas por dia, {date: horas}. De cada uno dice:
+
+      a_overtime           horas que serian regulares sin la regla y con ella
+                           son overtime. Sale de comparar el tiempo recto que
+                           el motor dejo en la semana contra el que habria con
+                           solo las 8 diarias y las 40 semanales.
+      doble                horas dobles de ese dia
+      doble_por_la_regla   de esas, las que sin la regla serian overtime (lo
+                           demas ya seria doble por pasar de 12 h)
+      checadas             los otros dias de esa semana con menos de
+                           MINUTOS_DE_UNA_CHECADA_CORTA trabajados
+    """
+    salida = []
+    for dia, partes in sorted((calculo.get("days") or {}).items()):
+        if not (start <= dia <= end_inclusive):
+            continue
+        if not str(partes.get("rule", "")).startswith(ca_overtime.RULE_SEVENTH_DAY):
+            continue
+        semana = ca_overtime.workweek_start(dia)
+        dias = [semana + timedelta(days=i) for i in range(7)]
+        horas = {d: horas_de_la_persona.get(d, 0.0) for d in dias}
+        rectas = sum(min(h, ca_overtime.DAILY_OT_THRESHOLD) for h in horas.values())
+        sin_la_regla = min(rectas, ca_overtime.WEEKLY_OT_THRESHOLD)
+        con_la_regla = ((calculo.get("weeks") or {}).get(semana) or {}).get(
+            "regular", sin_la_regla)
+        doble = partes.get("double", 0.0)
+        doble_sin_la_regla = max(0.0, horas[dia] - ca_overtime.DAILY_DT_THRESHOLD)
+        salida.append({
+            "dia": dia,
+            "horas": horas[dia],
+            "a_overtime": max(0.0, sin_la_regla - con_la_regla),
+            "doble": doble,
+            "doble_por_la_regla": max(0.0, doble - doble_sin_la_regla),
+            "checadas": [
+                {"dia": d.strftime("%Y%m%d"), "minutos": round(horas[d] * 60, 1)}
+                for d in dias
+                if d != dia
+                and 0 < horas[d] < MINUTOS_DE_UNA_CHECADA_CORTA / 60.0],
+        })
+    return salida
+
+
+def reparto_contra_toast(dias_de_toast: dict, calculo: dict,
+                         horas_de_la_persona: dict, septimos: list,
+                         varios_registros: bool = False) -> dict | None:
+    """Compara el reparto de alguien en una empresa con el de Toast, y lo explica.
+
+    dias_de_toast         {date: {"regular", "overtime", "horas"}}: lo que
+                          Toast dice de sus turnos del periodo en esa empresa
+    calculo               lo que devolvio compute_overtime para la persona
+    horas_de_la_persona   {date: horas} de TODA la persona; si trabaja en dos
+                          empresas, a cada una le toca su proporcion del dia,
+                          que es como se reparte en el CSV
+    septimos              lo que devolvio septimos_dias para la persona
+
+    Devuelve None si el reparto es el de Toast (ninguna columna difiere en mas
+    de TOLERANCIA_DEL_REPARTO y no hay horas dobles). Si no, el reparto de
+    cada lado, los motivos dia por dia y el residuo: lo que difiere SIN que lo
+    explique ninguna regla. El residuo no se calla. Sale de comparar contra lo
+    que Toast trae de verdad, no contra lo que deberia traer, asi que si un dia
+    Toast calcula distinto, o la herramienta reparte mal, aqui se ve.
+    """
+    de_toast = {"regular": 0.0, "overtime": 0.0}
+    nuestro = {"regular": 0.0, "overtime": 0.0, "doble": 0.0}
+    proporcion = {}
+    motivos = []
+    for dia, toast in sorted(dias_de_toast.items()):
+        de_toast["regular"] += toast["regular"]
+        de_toast["overtime"] += toast["overtime"]
+        partes = (calculo.get("days") or {}).get(dia)
+        del_dia = horas_de_la_persona.get(dia, 0.0)
+        if not partes or del_dia <= 0:
+            continue
+        proporcion[dia] = toast["horas"] / del_dia
+        nuestro["regular"] += partes["regular"] * proporcion[dia]
+        nuestro["overtime"] += partes["overtime"] * proporcion[dia]
+        doble = partes["double"] * proporcion[dia]
+        nuestro["doble"] += doble
+        if doble > 0.005:
+            # Toast no tiene horas dobles: toda hora doble es una que Toast
+            # cuenta como overtime. Solo dos reglas las producen.
+            es_septimo = str(partes["rule"]).startswith(ca_overtime.RULE_SEVENTH_DAY)
+            motivos.append({
+                "dia": dia.strftime("%Y%m%d"),
+                "regla": (ca_overtime.RULE_SEVENTH_DAY if es_septimo
+                          else ca_overtime.RULE_DAILY_DOUBLE),
+                "horas": doble, "de": "overtime", "a": "doble", "checadas": []})
+
+    checadas_de = {}
+    for septimo in septimos:
+        clave = septimo["dia"].strftime("%Y%m%d")
+        checadas_de[clave] = list(septimo["checadas"])
+        # Lo que el septimo dia saco del tiempo recto de la semana.
+        suyo = septimo["a_overtime"] * proporcion.get(septimo["dia"], 0.0)
+        if suyo > 0.005:
+            motivos.append({
+                "dia": clave, "regla": ca_overtime.RULE_SEVENTH_DAY,
+                "horas": suyo, "de": "regular", "a": "overtime", "checadas": []})
+    for motivo in motivos:
+        if motivo["regla"] == ca_overtime.RULE_SEVENTH_DAY:
+            motivo["checadas"] = list(checadas_de.get(motivo["dia"], []))
+
+    diferencia = {"regular": nuestro["regular"] - de_toast["regular"],
+                  "overtime": nuestro["overtime"] - de_toast["overtime"],
+                  "doble": nuestro["doble"]}
+    if (abs(diferencia["regular"]) <= TOLERANCIA_DEL_REPARTO + 1e-6
+            and abs(diferencia["overtime"]) <= TOLERANCIA_DEL_REPARTO + 1e-6
+            and nuestro["doble"] <= 0.005):
+        return None
+
+    def lo_que_falta_explicar() -> dict:
+        suma = dict.fromkeys(COLUMNAS_DE_HORAS, 0.0)
+        for motivo in motivos:
+            suma[motivo["de"]] -= motivo["horas"]
+            suma[motivo["a"]] += motivo["horas"]
+        return {c: diferencia[c] - suma[c] for c in COLUMNAS_DE_HORAS}
+
+    residuo = lo_que_falta_explicar()
+    cruzado = (residuo["overtime"] - residuo["regular"]) / 2
+    if (varios_registros and abs(cruzado) > TOLERANCIA_DEL_REPARTO
+            and abs(residuo["regular"] + residuo["overtime"]) <= TOLERANCIA_DEL_REPARTO
+            and abs(residuo["doble"]) <= TOLERANCIA_DEL_REPARTO):
+        # Con mas de un registro de Toast, lo que queda entre regular y
+        # overtime es que la herramienta mide las 8 diarias y las 40 semanales
+        # sobre la suma de sus registros, y Toast sobre cada uno.
+        motivos.append({
+            "dia": "", "regla": REGLA_VARIOS_REGISTROS, "horas": abs(cruzado),
+            "de": "regular" if cruzado > 0 else "overtime",
+            "a": "overtime" if cruzado > 0 else "regular", "checadas": []})
+        residuo = lo_que_falta_explicar()
+
+    # Lo que explican los motivos, columna por columna y sin redondear: quien
+    # compare contra otro reparto (el del archivo) lo necesita asi.
+    movido = dict.fromkeys(COLUMNAS_DE_HORAS, 0.0)
+    for motivo in motivos:
+        movido[motivo["de"]] -= motivo["horas"]
+        movido[motivo["a"]] += motivo["horas"]
+    orden = {"regular": 0, "overtime": 1}
+    motivos.sort(key=lambda m: (m["dia"] == "", m["dia"], orden.get(m["de"], 2)))
+    for motivo in motivos:
+        motivo["horas"] = round(motivo["horas"], 2)
+    total = sum(nuestro.values())
+    nuestro_a_centesimos = reparto_que_suma(total, {
+        "regular": nuestro["regular"], "overtime": nuestro["overtime"],
+        "double": nuestro["doble"]})
+    if nuestro_a_centesimos["regular"] is None:
+        nuestro_a_centesimos = {c: round(v, 2) for c, v in nuestro.items()}
+    return {
+        "horas": round(total, 2),
+        "toast": {c: round(v, 2) for c, v in de_toast.items()},
+        "herramienta": nuestro_a_centesimos,
+        "motivos": motivos,
+        "movido": {c: round(v, 4) for c, v in movido.items()},
+        "residuo": {c: round(v, 2) + 0.0 for c, v in residuo.items()},
+        "explicado": all(abs(v) <= TOLERANCIA_DEL_REPARTO + 1e-6
+                         for v in residuo.values()),
+    }
+
+
+def frase_del_residuo(residuo: dict) -> str:
+    """Lo que difiere de Toast sin que lo explique ninguna regla, en palabras."""
+    regular, overtime = residuo.get("regular", 0.0), residuo.get("overtime", 0.0)
+    doble = residuo.get("doble", 0.0)
+    if (abs(regular + overtime + doble) > TOLERANCIA_DEL_REPARTO
+            or abs(doble) > TOLERANCIA_DEL_REPARTO):
+        # No es un cambio entre regular y overtime: se dice columna por columna.
+        return (f"la diferencia con Toast que queda es de {regular:+.2f} h "
+                f"regulares, {overtime:+.2f} h de overtime y {doble:+.2f} h dobles")
+    cuantas = abs(overtime - regular) / 2
+    if overtime > regular:
+        return (f"{cuantas:.2f} h estan como overtime en la herramienta y como "
+                f"regulares en Toast")
+    return (f"{cuantas:.2f} h estan como regulares en la herramienta y como "
+            f"overtime en Toast")
+
+
+def por_que_del_reparto(entrada: dict) -> str:
+    """El "por que" de una persona, dia por dia, para la tabla de la pantalla."""
+    frases = []
+    por_dia = defaultdict(list)
+    for motivo in entrada.get("motivos") or []:
+        por_dia[(motivo["dia"], motivo["regla"])].append(motivo)
+    for (dia, regla), movimientos in por_dia.items():
+        cambia = frase_de_movimientos(movimientos)
+        if regla == REGLA_VARIOS_REGISTROS:
+            frases.append(
+                f"Tiene mas de un registro de Toast y la herramienta suma sus "
+                f"horas para medir el dia y la semana (Toast calcula cada "
+                f"registro aparte), asi que {cambia}.")
+        elif regla == ca_overtime.RULE_SEVENTH_DAY:
+            checadas = movimientos[0].get("checadas") or []
+            contando = f", contando {frase_de_checadas(checadas)}" if checadas else ""
+            frases.append(
+                f"{dia_en_palabras(dia).capitalize()}: fue su septimo dia seguido "
+                f"de trabajo en la semana{contando}, asi que {cambia}.")
+        else:
+            frases.append(
+                f"{dia_en_palabras(dia).capitalize()}: trabajo mas de 12 horas "
+                f"ese dia, asi que {cambia}.")
+    if not entrada.get("explicado", True):
+        frases.append(
+            f"SIN EXPLICAR: {frase_del_residuo(entrada['residuo'])}, y no es por "
+            f"el septimo dia ni por las 12 horas. Revisalo contra Toast y avisa "
+            f"a quien administra la herramienta.")
+    fuera = entrada.get("horas_fuera_del_archivo", 0.0)
+    if entrada.get("donde") == "parte" and fuera > 0.005:
+        frases.append(
+            f"Ademas, {fuera:.2f} h de esta persona no van en el archivo: estan "
+            f"en la lista de quien se paga a mano.")
+    return " ".join(frases)
+
+
+# ── los archivos de una corrida ──
+
+# La hora en que se leyo Toast, en hora de California. build() la pone en el
+# resultado con esta llave; escribir_corrida la copia al registro de la corrida,
+# el cuadre contra Toast la menciona, la pantalla la muestra junto al veredicto
+# y el nombre con el que se descarga cada archivo la lleva.
+CLAVE_HORA_DE_LECTURA = "toast_leido_en"
+
+# Las columnas del archivo de retenidos. Las que ya tenia (nombre, horas, tips,
+# prima, motivo, que_hacer) siguen con su nombre. Las nuevas existen porque a
+# esta gente se le paga a mano: sin regular, overtime y doble por separado se
+# le puede pagar de menos el overtime.
+COLUMNAS_DE_RETENIDOS = [
+    "nombre", "sucursal", "horas", "regular", "overtime", "doble", "tips",
+    "prima", "motivo", "detalle", "que_hacer", "toast_guid",
+]
+
+
+def marca_del_periodo(start: date, end_inclusive: date) -> str:
+    """'20261114_20261127': lo que llevan en el nombre los archivos de una corrida."""
+    return f"{start:%Y%m%d}_{end_inclusive:%Y%m%d}"
+
+
+def nombre_del_csv(company: str, marca: str) -> str:
+    return f"gusto_import_{slug(company)}_{marca}.csv"
+
+
+def nombre_de_descarga(company: str, marca: str, leido_en=None) -> str:
+    """El nombre con el que se BAJA el CSV: el de siempre mas cuando se leyo Toast.
+
+        gusto_import_bonita_20261114_20261127_generado_20261130_1512.csv
+
+    El archivo es una foto de Toast, y dos fotos del mismo periodo se llamaban
+    igual: si Toast se corregia despues de bajar la primera, nada distinguia
+    cual era la buena. La hora es la de California. El archivo temporal que
+    revisan los tests conserva el nombre corto (nombre_del_csv), y dentro del
+    CSV no se agrega nada: Gusto lo rechazaria.
+    """
+    base = nombre_del_csv(company, marca)
+    instante = instante_en_california(leido_en)
+    if instante is None:
+        return base
+    return f"{base[:-len('.csv')]}_generado_{instante:%Y%m%d_%H%M}.csv"
+
+
+def csv_de_gusto(filas: list) -> str:
+    """El texto del CSV de Gusto de esos renglones, tal como se sube.
+
+    Un solo lugar lo arma: de aqui sale el archivo de la corrida y lo que se
+    descarga desde la pantalla, para que lo que revisan los tests sea letra por
+    letra lo que se sube.
+    """
+    buffer = io.StringIO()
+    escritor = csv.DictWriter(buffer, fieldnames=GUSTO_COLUMNS, extrasaction="ignore")
+    escritor.writeheader()
+    escritor.writerows(filas)
+    return buffer.getvalue()
+
+
+def escribir_corrida(resultado: dict, start: date, end_inclusive: date,
+                     out_dir: str) -> dict:
+    """Escribe TODOS los archivos de una corrida y dice cuales fueron.
+
+    Un CSV por empresa, la lista de retenidos y el registro de la corrida. La
+    usan la linea de comandos y la pantalla. Antes cada una escribia por su
+    lado y divergieron: la pantalla no dejaba la lista de retenidos, la prueba
+    que compara contra Toast la buscaba ahi, y con 10 personas retenidas el
+    boton de los tests decia en rojo que habia horas sin explicar. Eran
+    exactamente las retenidas.
+
+    El registro (corrida_<periodo>.json) guarda cuantas horas se leyeron de
+    Toast por sucursal. Con eso el cuadre distingue "Toast cambio despues de
+    generar" de "hay horas que no estan en ningun lado". No lleva nombres.
+    """
+    os.makedirs(out_dir, exist_ok=True)
+    marca = marca_del_periodo(start, end_inclusive)
+
+    archivos = {}
+    for company, filas in sorted((resultado.get("by_company") or {}).items()):
+        if not filas:
+            continue
+        ruta = os.path.join(out_dir, nombre_del_csv(company, marca))
+        with open(ruta, "w", newline="", encoding="utf-8") as handle:
+            handle.write(csv_de_gusto(filas))
+        archivos[company] = ruta
+
+    retenidos = resultado.get("held_back") or []
+    ruta_retenidos = os.path.join(out_dir, f"retenidos_{marca}.csv")
+    if retenidos:
+        write_csv(ruta_retenidos, retenidos, COLUMNAS_DE_RETENIDOS)
+    elif os.path.exists(ruta_retenidos):
+        # La lista de una corrida anterior del mismo periodo. Si se queda, manda
+        # pagar a mano a gente que esta corrida ya metio al CSV, y el cuadre
+        # contaria sus horas dos veces.
+        os.remove(ruta_retenidos)
+
+    registro = {
+        "periodo": {"inicio": start.isoformat(), "fin": end_inclusive.isoformat()},
+        "version": resultado.get("version", ""),
+        # Por sucursal: guid, empresa, turnos, horas leidas y, de esas, cuantas
+        # son de registros marcados EXCLUIR.
+        "toast": resultado.get("horas_de_toast") or {},
+        "horas_al_csv": resultado.get("hours_placed", 0.0),
+        "horas_retenidas": resultado.get("hours_held", 0.0),
+        "archivos": {company: os.path.basename(ruta)
+                     for company, ruta in archivos.items()},
+        "retenidos": os.path.basename(ruta_retenidos) if retenidos else "",
+    }
+    leido_en = resultado.get(CLAVE_HORA_DE_LECTURA)
+    if leido_en:
+        registro[CLAVE_HORA_DE_LECTURA] = (
+            leido_en.isoformat() if hasattr(leido_en, "isoformat") else str(leido_en))
+    ruta_registro = os.path.join(out_dir, f"corrida_{marca}.json")
+    with open(ruta_registro, "w", encoding="utf-8") as handle:
+        json.dump(registro, handle, ensure_ascii=False, indent=2)
+
+    return {"marca": marca, "csv": archivos,
+            "retenidos": ruta_retenidos if retenidos else "",
+            "corrida": ruta_registro}
+
+
+def leer_corrida(directorio: str, marca: str) -> dict | None:
+    """El registro que dejo escribir_corrida; None si no esta o no se puede leer."""
+    try:
+        with open(os.path.join(directorio, f"corrida_{marca}.json"),
+                  encoding="utf-8") as handle:
+            registro = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    return registro if isinstance(registro, dict) else None
+
+
+# ── el cuadre de los archivos contra Toast ──
+
+# Cuanto pueden diferir dos lecturas de Toast del mismo periodo sin que eso
+# signifique que Toast cambio: solo el redondeo a centesimos con que se guarda
+# la primera. Es mas fina que TOLERANCIA_HORAS a proposito: dos minutos
+# corregidos en un turno ya son otro archivo.
+TOLERANCIA_DE_LECTURA = 0.011
+
+
+def leer_horas_de_toast(client, location_guid: str, start: date,
+                        end_inclusive: date) -> dict:
+    """Los turnos y las horas pagables que Toast tiene AHORA en una sucursal.
+
+    La misma cuenta que hace build() con lo que lee: sin los borrados, cada
+    turno una sola vez, y solo los dias del periodo.
+    """
+    turnos, _ = turnos_vivos_sin_repetir(
+        client.get_time_entries_by_business_date(location_guid, start, end_inclusive))
+    por_empleado = defaultdict(float)
+    cuantos = 0
+    for turno in turnos:
+        fila = audit_time_entry(turno)
+        if not (start <= ca_overtime.parse_business_date(fila["business_date"])
+                <= end_inclusive):
+            continue
+        cuantos += 1
+        por_empleado[fila["employee_guid"]] += fila["payable_hours"]
+    return {"turnos": cuantos, "horas": sum(por_empleado.values()),
+            "por_empleado": dict(por_empleado)}
+
+
+def _filas_del_archivo(ruta: str) -> list:
+    with open(ruta, newline="", encoding="utf-8-sig") as handle:
+        return list(csv.DictReader(handle))
+
+
+def _horas_del_csv(ruta: str) -> float:
+    return sum(toast_payroll.safe_float(fila.get(columna))
+               for fila in _filas_del_archivo(ruta)
+               for columna in ("regular_hours", "overtime_hours",
+                               "double_overtime_hours"))
+
+
+def cuadre_contra_toast(client, directorio: str, start: date,
+                        end_inclusive: date) -> dict:
+    """Compara las horas que Toast tiene HOY con los archivos de una corrida.
+
+    Es la comprobacion del boton "Correr los tests", sacada aqui para poder
+    probarla con un Toast de mentiras. Se compara solo contra las sucursales
+    que la corrida genero: quien genera una sola a proposito no tiene por que
+    ver un aviso por la otra.
+
+    Devuelve un dict con "estado", "ok" y "mensaje" (en palabras, para quien
+    corre la nomina), mas los numeros. Los estados:
+
+      sin_archivos   no hay CSV de ese periodo en el directorio; no se compara
+      cuadra         Toast = archivos + retenidos (+ lo de registros EXCLUIR)
+      toast_cambio   Toast ya no tiene las horas que se leyeron al generar
+      sin_explicar   lo que se leyo al generar no esta completo en los archivos
+      falta_archivo  la corrida escribio un archivo que ya no esta
+      no_coincide    no cuadra y los archivos no traen el registro de la
+                     corrida, asi que no se sabe cual de las dos anteriores es
+    """
+    numero = toast_payroll.safe_float
+    marca = marca_del_periodo(start, end_inclusive)
+    periodo = f"{start:%Y-%m-%d} a {end_inclusive:%Y-%m-%d}"
+    salida = {"estado": "", "ok": False, "mensaje": "", "marca": marca,
+              "sucursales": [], "toast": 0.0, "toast_al_generar": None,
+              "csv": 0.0, "retenidas": 0.0, "personas_retenidas": 0,
+              "excluidas": 0.0, "diferencia": 0.0, "cambios": []}
+
+    def terminar(estado: str, mensaje: str) -> dict:
+        salida.update(estado=estado, mensaje=mensaje, ok=estado == "cuadra")
+        return salida
+
+    registro = leer_corrida(directorio, marca) or {}
+    leido = {nombre: datos
+             for nombre, datos in (registro.get("toast") or {}).items()
+             if isinstance(datos, dict) and datos.get("guid")}
+    if leido:
+        sucursales = [(nombre, datos["guid"], datos.get("company", ""))
+                      for nombre, datos in sorted(leido.items())]
+    else:
+        sucursales = [(l["short"], l["guid"], l["company"])
+                      for l in resolve_locations(client) if l["configured"]]
+
+    presentes = {}
+    for _nombre, _guid, company in sucursales:
+        ruta = os.path.join(directorio, nombre_del_csv(company, marca))
+        if company and os.path.exists(ruta):
+            presentes[company] = ruta
+    if not presentes:
+        return terminar("sin_archivos",
+                        f"Todavia no hay archivos generados del periodo {periodo} "
+                        f"que comparar con Toast.")
+
+    ruta_retenidos = os.path.join(directorio, f"retenidos_{marca}.csv")
+    if leido:
+        faltan = sorted(nombre for nombre, _guid, company in sucursales
+                        if company in (registro.get("archivos") or {})
+                        and company not in presentes)
+        if registro.get("retenidos") and not os.path.exists(ruta_retenidos):
+            faltan.append("la lista de quien no entra al CSV")
+        if faltan:
+            return terminar("falta_archivo",
+                            f"Faltan archivos de la corrida del periodo {periodo}: "
+                            f"{', '.join(faltan)}. Vuelve a generar.")
+        comparadas = sucursales
+    else:
+        comparadas = [s for s in sucursales if s[2] in presentes]
+    nombres = [nombre for nombre, _guid, _company in comparadas]
+
+    # La lista de retenidos solo cuenta si es de ESTA corrida. Sin registro no
+    # se sabe, asi que se toma la que haya, y de ella las sucursales comparadas.
+    retenidos = []
+    if os.path.exists(ruta_retenidos) and (registro.get("retenidos") or not leido):
+        retenidos = _filas_del_archivo(ruta_retenidos)
+    if not leido:
+        retenidos = [f for f in retenidos
+                     if not (f.get("sucursal") or "").strip()
+                     or f["sucursal"].strip() in nombres]
+    retenidas = sum(numero(f.get("horas")) for f in retenidos)
+    en_csv = sum(_horas_del_csv(ruta) for company, ruta in presentes.items()
+                 if company in {s[2] for s in comparadas})
+
+    mapa = {} if leido else load_employee_map()
+    toast_hoy = al_generar = excluidas = 0.0
+    cambios = []
+    for nombre, guid, _company in comparadas:
+        lectura = leer_horas_de_toast(client, guid, start, end_inclusive)
+        toast_hoy += lectura["horas"]
+        if leido:
+            antes = numero(leido[nombre].get("horas"))
+            al_generar += antes
+            excluidas += numero(leido[nombre].get("horas_excluidas"))
+            if abs(lectura["horas"] - antes) > TOLERANCIA_DE_LECTURA:
+                cambios.append({"sucursal": nombre, "al_generar": antes,
+                                "ahora": round(lectura["horas"], 2)})
+        else:
+            excluidas += sum(horas for empleado, horas in lectura["por_empleado"].items()
+                             if (mapa.get(empleado) or {}).get("excluir"))
+
+    base = al_generar if leido else toast_hoy
+    diferencia = base - excluidas - en_csv - retenidas
+    salida.update(
+        sucursales=nombres, toast=round(toast_hoy, 2),
+        toast_al_generar=round(al_generar, 2) if leido else None,
+        csv=round(en_csv, 2), retenidas=round(retenidas, 2),
+        personas_retenidas=sum(1 for f in retenidos if numero(f.get("horas")) > 0.005),
+        excluidas=round(excluidas, 2), diferencia=round(diferencia, 2),
+        cambios=cambios, leido_en=registro.get(CLAVE_HORA_DE_LECTURA, ""))
+    return _veredicto_del_cuadre(salida, periodo, bool(leido), terminar)
+
+
+def _veredicto_del_cuadre(salida: dict, periodo: str, con_registro: bool,
+                          terminar) -> dict:
+    """Pone en palabras lo que encontro cuadre_contra_toast.
+
+    Lo lee quien corre la nomina, en el letrero del boton de los tests. Por eso
+    cada caso dice que paso y que hacer, y "Toast cambio" no se confunde con
+    "faltan horas": la primera se arregla volviendo a generar y la segunda no.
+    """
+    s = salida
+    excluido = (f", de las que {s['excluidas']:,.2f} h son de registros marcados "
+                f"EXCLUIR y no se pagan" if s["excluidas"] > 0.005 else "")
+
+    if s["cambios"]:
+        detalle = "; ".join(
+            f"en {c['sucursal']} habia {c['al_generar']:,.2f} h al generar y ahora "
+            f"hay {c['ahora']:,.2f} h ({c['ahora'] - c['al_generar']:+,.2f})"
+            for c in s["cambios"])
+        cuando = (f" El archivo se armo con lo que Toast tenia el "
+                  f"{hora_en_palabras(s['leido_en'])}."
+                  if s.get("leido_en") else "")
+        return terminar(
+            "toast_cambio",
+            f"Las horas de Toast cambiaron desde que generaste el archivo: vuelve "
+            f"a generar. Periodo {periodo}: {detalle}.{cuando}")
+
+    if abs(s["diferencia"]) <= TOLERANCIA_HORAS:
+        partes = f"{s['csv']:,.2f} h van en los archivos"
+        if s["retenidas"] > 0.005:
+            partes += (f" y {s['retenidas']:,.2f} h son de "
+                       f"{s['personas_retenidas']} persona(s) que no entran al CSV "
+                       f"y se pagan a mano")
+        return terminar(
+            "cuadra",
+            f"Las horas coinciden con Toast (periodo {periodo}, "
+            f"{', '.join(s['sucursales'])}): Toast tiene {s['toast']:,.2f} h"
+            f"{excluido}; {partes}.")
+
+    cuentas = (f"en los archivos van {s['csv']:,.2f} h y en la lista de quien se "
+               f"paga a mano {s['retenidas']:,.2f} h; la diferencia es de "
+               f"{s['diferencia']:+,.2f} h")
+    if con_registro:
+        return terminar(
+            "sin_explicar",
+            f"Las horas de los archivos no completan lo que se leyo de Toast "
+            f"(periodo {periodo}): se leyeron {s['toast_al_generar']:,.2f} h"
+            f"{excluido}; {cuentas}. No subas los archivos: descarga el "
+            f"diagnostico tecnico y mandalo a quien administra la herramienta.")
+    return terminar(
+        "no_coincide",
+        f"Las horas de Toast y las de los archivos no coinciden (periodo "
+        f"{periodo}): Toast tiene hoy {s['toast']:,.2f} h{excluido}; {cuentas}. "
+        f"Estos archivos no traen el registro de la corrida, asi que no se puede "
+        f"saber si Toast cambio despues de generarlos: vuelve a generar y corre "
+        f"la prueba otra vez. Si sigue saliendo, no subas los archivos.")
+
+
 def build(client: ToastClient, start: date, end_inclusive: date,
           tip_reports: dict, companias: set | None = None) -> dict:
     """Arma las filas del CSV de Gusto por empresa.
@@ -432,6 +1221,10 @@ def build(client: ToastClient, start: date, end_inclusive: date,
     En las de TIPS_A_MANO esas columnas van vacias a proposito, pero el reporte
     se sigue pidiendo: de ahi sale la lista de lo que se captura.
     """
+    # Cuando se leyo Toast, en hora de California. Se toma ANTES de leer: lo que
+    # alguien corrija en Toast despues de este momento puede no venir en el
+    # archivo, y lo de antes viene seguro.
+    leido_en = toast_payroll.ahora_en_california().replace(microsecond=0)
     todas_las_locations = resolve_locations(client)
     # Las sucursales SIN empresa de Gusto se revisan siempre: el aviso de que
     # tienen horas que no van a ningun lado no depende de que reportes se subieron.
@@ -507,6 +1300,7 @@ def build(client: ToastClient, start: date, end_inclusive: date,
     # Paso 1: auditar los turnos del periodo, con 7 dias de contexto previo para
     # poder ver rachas de 7 dias consecutivos que arrancan antes del periodo.
     audited = []
+    turnos_repetidos = {}
     for location in locations:
         if not location["configured"]:
             # Una location que Toast reporta y Gusto no conoce. Puede ser una
@@ -520,7 +1314,7 @@ def build(client: ToastClient, start: date, end_inclusive: date,
             try:
                 huerfanas = client.get_time_entries_by_business_date(
                     location["guid"], start, end_inclusive)
-                vivos = [e for e in huerfanas if not e.get("deleted")]
+                vivos, _ = turnos_vivos_sin_repetir(huerfanas)
                 horas = sum(audit_time_entry(e)["payable_hours"] for e in vivos)
             except Exception as error:
                 avisar("accion", "sucursal_sin_empresa_con_horas",
@@ -549,14 +1343,29 @@ def build(client: ToastClient, start: date, end_inclusive: date,
             continue
         entries = client.get_time_entries_by_business_date(
             location["guid"], start - timedelta(days=7), end_inclusive)
-        for time_entry in entries:
-            if time_entry.get("deleted"):
-                continue
+        # Cada turno una sola vez, por su guid. Con los datos de hoy Toast no
+        # repite ninguno; si un dia lo hace, repetido se pagaria doble.
+        vivos, de_mas = turnos_vivos_sin_repetir(entries)
+        if de_mas:
+            turnos_repetidos[location["short"]] = de_mas
+        for time_entry in vivos:
             row = audit_time_entry(time_entry)
             row["location"] = location["short"]
             row["company"] = location["company"]
             row["job_guid"] = (time_entry.get("jobReference") or {}).get("guid")
+            row["turno_guid"] = time_entry.get("guid")
+            # Para saber que turnos se tocaron despues de cerrado el periodo.
+            row["creado"] = time_entry.get("createdDate")
+            row["modificado"] = time_entry.get("modifiedDate")
             audited.append(row)
+
+    for nombre_loc, de_mas in sorted(turnos_repetidos.items()):
+        horas_de_mas = sum(audit_time_entry(t)["payable_hours"] for t in de_mas)
+        avisar("informativo", "turnos_repetidos",
+            f"{nombre_loc}: Toast devolvio {len(de_mas)} turno(s) repetido(s), el "
+            f"mismo turno mas de una vez ({horas_de_mas:.2f} h). Se contaron una "
+            f"sola vez, asi que no se pagan doble.",
+            sucursal=nombre_loc, turnos=len(de_mas), horas=round(horas_de_mas, 2))
 
     # Paso 2: identidad y jobs de Toast.
     employees = {}
@@ -575,6 +1384,13 @@ def build(client: ToastClient, start: date, end_inclusive: date,
                 "persona_confirmada": override.get("persona_confirmada", ""),
                 "excluir": bool(override.get("excluir")),
                 "pendiente": bool(override.get("pendiente", True)),
+                # Si el registro tiene fila en el mapeo y, cuando la fila dice
+                # CONFIRMAR, a quien propone. De eso sale el motivo que se le
+                # da a quien paga a mano: no es lo mismo un registro nuevo que
+                # uno con una propuesta que nadie confirmo.
+                "en_el_mapeo": guid in employee_map,
+                "gusto_employee_id_propuesto":
+                    override.get("gusto_employee_id_propuesto", ""),
                 "display": f"{employee.get('lastName','')}, "
                            f"{employee.get('chosenName') or employee.get('firstName') or ''}",
                 "last_name": (employee.get("lastName") or "").strip(),
@@ -639,6 +1455,10 @@ def build(client: ToastClient, start: date, end_inclusive: date,
     day_jobs = defaultdict(lambda: defaultdict(float))
     horas_sin_destino = defaultdict(float)
     horas_descartadas = defaultdict(float)
+    # Las mismas horas sin destino, por registro de Toast y por dia: hace falta
+    # para decirle a quien las paga a mano cuantas son regulares, de overtime y
+    # dobles. No entra a ninguna cuenta del CSV.
+    descartadas_por_registro = defaultdict(float)
     motivo_sin_destino = {}
     for row in audited:
         if not (start <= ca_overtime.parse_business_date(row["business_date"]) <= end_inclusive):
@@ -668,6 +1488,9 @@ def build(client: ToastClient, start: date, end_inclusive: date,
                 # de la persona salia diciendo "con 0.00 h".
                 horas_sin_destino[row["employee_guid"]] += row["payable_hours"]
                 horas_descartadas[(identity, row["business_date"])] += row["payable_hours"]
+                descartadas_por_registro[
+                    (row["employee_guid"], identity, row["business_date"])
+                ] += row["payable_hours"]
                 motivo_sin_destino[row["employee_guid"]] = (
                     f"ficho sin elegir job en Toast y tiene "
                     f"{len(titles)} puestos en Gusto, asi que no se sabe a cual van")
@@ -684,6 +1507,9 @@ def build(client: ToastClient, start: date, end_inclusive: date,
                 unmapped_jobs[(location, toast_job)].add(employee.get("display", "?"))
                 horas_sin_destino[row["employee_guid"]] += row["payable_hours"]
                 horas_descartadas[(identity, row["business_date"])] += row["payable_hours"]
+                descartadas_por_registro[
+                    (row["employee_guid"], identity, row["business_date"])
+                ] += row["payable_hours"]
                 motivo_sin_destino[row["employee_guid"]] = (
                     f"trabajo '{toast_job}' en {location}, ese job no esta en "
                     f"job_map.csv y su id de Gusto ({pago}) tiene "
@@ -718,6 +1544,26 @@ def build(client: ToastClient, start: date, end_inclusive: date,
             target["regular"] += split["regular"] * share
             target["overtime"] += split["overtime"] * share
             target["double"] += split["double"] * share
+
+    # El reparto de las horas que NO llegaron a ninguna celda, con la misma
+    # regla de arriba: el split es el de la jornada completa de la persona y a
+    # cada pedazo le toca su proporcion. Asi quien paga a mano usa los mismos
+    # numeros que habria escrito el CSV.
+    reparto_sin_destino = defaultdict(
+        lambda: {"regular": 0.0, "overtime": 0.0, "double": 0.0})
+    for (guid, identity, business_date), horas in descartadas_por_registro.items():
+        split = (overtime.get(identity, {}).get("days", {}) or {}).get(
+            ca_overtime.parse_business_date(business_date))
+        total_jornada = (sum((day_jobs.get((identity, business_date)) or {}).values())
+                         + horas_descartadas.get((identity, business_date), 0.0))
+        if not split or total_jornada <= 0:
+            continue
+        for bucket in ("regular", "overtime", "double"):
+            reparto_sin_destino[guid][bucket] += split[bucket] * horas / total_jornada
+    # Y el de las que si llegaron a una celda y despues se sacaron del CSV por
+    # no tener renglon: la celda ya traia su reparto, solo hay que guardarlo.
+    reparto_sin_titulo = defaultdict(
+        lambda: {"regular": 0.0, "overtime": 0.0, "double": 0.0})
 
     # Paso 5: prima de meal por persona y jornada (horas_de_prima: hoy una hora
     # por cada violacion, sin tope diario).
@@ -845,6 +1691,8 @@ def build(client: ToastClient, start: date, end_inclusive: date,
             # Sin identidad en Gusto: ya se reporta por nombre mas abajo, aqui
             # solo se acumulan las horas para decir cuanto esta en juego.
             unmapped_hours[identity] = unmapped_hours.get(identity, 0.0) + total
+            for bucket in ("regular", "overtime", "double"):
+                reparto_sin_titulo[identity][bucket] += cell[bucket]
             del hours_by_cell[key]
             continue
         if len(titles) == 1:
@@ -876,13 +1724,17 @@ def build(client: ToastClient, start: date, end_inclusive: date,
                 "title": title,
                 "titles": list(titles),
                 "company": company,
+                "gusto_employee_id": identity,
+                "reparto": {bucket: cell[bucket]
+                            for bucket in ("regular", "overtime", "double")},
             })
             avisar("accion", "horas_sin_renglon",
                 f"{who}: {total:.2f} h de '{title}' no tienen renglon en Gusto, y "
                 f"tiene varios jobs ({', '.join(titles)}) asi que no se adivina a "
                 f"cual van. Esas horas NO salen en el CSV: quedan en la lista de "
                 f"retenidos para pagarlas aparte. Agrega ese job en Gusto o "
-                f"corrige el de Toast y vuelve a generar.")
+                f"corrige el de Toast y vuelve a generar.",
+                retenido=f"renglon:{identity}:{company}:{title}")
 
     # Solo cuenta como pendiente quien tiene turnos DENTRO del periodo. Antes se
     # miraba todo `audited`, que incluye los 7 dias de contexto previo, asi que
@@ -972,6 +1824,10 @@ def build(client: ToastClient, start: date, end_inclusive: date,
     tips_by_cell = defaultdict(lambda: {"cash": 0.0, "non_cash": 0.0, "gratuity": 0.0})
     tips_unresolved = []
     tips_held = {}
+    # De que registro de Toast son los tips retenidos. tips_held se llavea por
+    # nombre de pantalla y asi se queda (la pantalla suma sus valores); esto
+    # solo sirve para que la fila diga la sucursal y el registro.
+    registro_de_tips = {}
     tips_no_persona = {}
     tips_reported_total = 0.0
 
@@ -1023,6 +1879,9 @@ def build(client: ToastClient, start: date, end_inclusive: date,
                 if total > 0.005:
                     tips_held[employee.get("display", raw["employee"])] = (
                         tips_held.get(employee.get("display", raw["employee"]), 0.0) + total)
+                    registro_de_tips.setdefault(
+                        employee.get("display", raw["employee"]).strip(),
+                        (guid, location["short"]))
                 continue
             titles = primary_titles.get((company, identity), [])
             title = job_map.get((location["short"], norm(raw["job"])), "")
@@ -1245,6 +2104,121 @@ def build(client: ToastClient, start: date, end_inclusive: date,
             tips_ya_atribuidos.add(display)
         return monto
 
+    # ── por que no entra al CSV quien esta pendiente, y que hacer ──
+    #
+    # Antes a todos se les decia "no tiene alta en Gusto: dalo de alta y
+    # repite". Era falso para varios, que si estan en Gusto, y la instruccion
+    # no servia: la herramienta nunca consulta Gusto, lee el mapeo y la
+    # plantilla que tiene, asi que darlos de alta alla no cambia nada aqui. Lo
+    # que SI sabe es que dice su mapeo de ese registro de Toast, y eso es lo
+    # que se dice. Mientras el registro no se ligue, se le paga a mano.
+    plantillas_de_gusto = {
+        location["short"]: build_maps.load_gusto_template(location["template"])
+        for location in locations if location["configured"]}
+    ids_con_horas = {pago for pago, horas in horas_trabajadas_por_pago.items()
+                     if horas > 0.005}
+    registros_de_pago = defaultdict(list)
+    for guid_de_toast, empleado in employees.items():
+        if empleado.get("gusto_employee_id"):
+            registros_de_pago[empleado["gusto_employee_id"]].append(guid_de_toast)
+    sucursal_de_empresa = {location["company"]: location["short"]
+                           for location in locations if location["configured"]}
+
+    def parecido_en_la_plantilla(empleado: dict) -> dict | None:
+        """Alguien de la plantilla de su empresa que parece ser la misma persona.
+
+        Con la comparacion de nombres de build_maps, la misma con la que se
+        propone el mapeo, y solo cuando es inequivoca (exacto o seguro). Quien
+        ya esta ligado a otro registro con horas en el periodo no cuenta: esa
+        persona ya cobra por su lado, asi que el parecido es de nombre y nada
+        mas.
+        """
+        candidatos = {
+            gusto_id: datos for gusto_id, datos in
+            (plantillas_de_gusto.get(empleado["location"]) or {}).items()
+            if gusto_id not in ids_con_horas}
+        if not candidatos:
+            return None
+        # Aislado a proposito: esto es una pista para quien liga el registro,
+        # no un numero. Si la comparacion de nombres tropieza con un dato raro,
+        # la nomina sale igual, sin la pista.
+        try:
+            ids, confianza, _nota = build_maps.propose_employee(
+                empleado["last_name"],
+                [empleado["chosen_name_only"], empleado["first_name_legal"]],
+                candidatos)
+        except Exception:
+            return None
+        if len(ids) != 1 or confianza not in ("exacto", "seguro"):
+            return None
+        return {"gusto_employee_id": ids[0],
+                "nombre": candidatos[ids[0]]["display"], "confianza": confianza}
+
+    def por_que_esta_pendiente(empleado: dict) -> dict:
+        """El caso de un registro pendiente: motivo, detalle, que hacer y sugerido.
+
+        `motivo` no lleva nombres, porque va al diagnostico que se pega en un
+        chat; el nombre de la plantilla va aparte, en `detalle`.
+        """
+        que_hacer = ("pagarle a mano con estas horas y avisar a quien administra "
+                     "la herramienta para que ligue su registro")
+        propuesto = empleado.get("gusto_employee_id_propuesto")
+        if propuesto:
+            en_plantilla = (plantillas_de_gusto.get(empleado["location"])
+                            or {}).get(propuesto)
+            if en_plantilla:
+                detalle = (f"el propuesto es {en_plantilla['display']} "
+                           f"(id de Gusto {propuesto})")
+            else:
+                detalle = (f"el propuesto es el id de Gusto {propuesto}, que no "
+                           f"aparece en la plantilla de {empleado['location']}")
+            return {
+                "caso": "propuesto_sin_confirmar",
+                "motivo": ("su registro de Toast tiene un empleado de Gusto "
+                           "propuesto que nadie ha confirmado"),
+                "detalle": detalle,
+                "sugerido": {"gusto_employee_id": propuesto,
+                             "nombre": en_plantilla["display"] if en_plantilla else "",
+                             "confianza": "propuesto"},
+                "que_hacer": ("pagarle a mano con estas horas y avisar a quien "
+                              "administra la herramienta para que confirme si es "
+                              "esa persona y ligue su registro"),
+            }
+        sugerido = parecido_en_la_plantilla(empleado)
+        detalle = (f"en la plantilla de Gusto hay alguien que parece ser la misma "
+                   f"persona: {sugerido['nombre']}" if sugerido else "")
+        if not empleado.get("en_el_mapeo"):
+            return {"caso": "registro_nuevo",
+                    "motivo": ("su registro de Toast todavia no esta ligado a un "
+                               "empleado de Gusto porque es nuevo para la "
+                               "herramienta"),
+                    "detalle": detalle, "sugerido": sugerido, "que_hacer": que_hacer}
+        return {"caso": "sin_empleado_asignado",
+                "motivo": ("su registro de Toast esta en el mapeo de empleados sin "
+                           "un empleado de Gusto asignado"),
+                "detalle": detalle, "sugerido": sugerido, "que_hacer": que_hacer}
+
+    def partes_de(*repartos) -> dict:
+        """Suma de varios repartos {regular, overtime, double}; None se ignora."""
+        return {bucket: sum((r or {}).get(bucket, 0.0) for r in repartos)
+                for bucket in ("regular", "overtime", "double")}
+
+    def fila_retenida(clave: str, nombre: str, **campos) -> dict:
+        """Una fila de la lista de retenidos, siempre con las mismas llaves.
+
+        `clave` identifica la fila: el aviso que anuncia a ese retenido la lleva
+        en `retenido`, y asi se puede comprobar que nadie avisado se cae de la
+        lista sin leer de vuelta las frases. `toast_guid` y `sucursal` son lo
+        que hace falta para ligar el registro desde la pantalla. El reparto va
+        en None, no en cero, donde no hay horas que repartir.
+        """
+        fila = {"nombre": nombre, "sucursal": "", "toast_guid": "", "clave": clave,
+                "horas": 0.0, "regular": None, "overtime": None, "doble": None,
+                "tips": 0.0, "prima": 0.0, "caso": "", "motivo": "", "detalle": "",
+                "sugerido": None, "que_hacer": ""}
+        fila.update(campos)
+        return fila
+
     # Una fila por REGISTRO de Toast, no por nombre: antes dos registros de la
     # misma persona (uno por sucursal) colapsaban y las horas de uno se
     # perdian, porque hours_by_name ASIGNABA en vez de acumular.
@@ -1265,20 +2239,42 @@ def build(client: ToastClient, start: date, end_inclusive: date,
         horas = horas_por_guid.get(guid, 0.0)
         prima = (prima_retenida.pop(person_of(guid), 0.0)
                  if registro_de_prima.get(person_of(guid)) == guid else 0.0)
-        held_back.append({
-            "nombre": display.strip(),
-            "sucursal": empleado["location"],
-            "horas": round(horas, 2),
-            "tips": round(tips_de(display), 2),
-            "prima": round(prima, 2),
-            "motivo": "sin alta en Gusto o sin gusto_employee_id confirmado",
-            "que_hacer": "dar de alta en Gusto y volver a correr, o capturar a mano",
-        })
+        porque = por_que_esta_pendiente(empleado)
+        fila = fila_retenida(
+            f"toast:{guid}", display.strip(),
+            sucursal=empleado["location"], toast_guid=guid,
+            horas=round(horas, 2),
+            **reparto_que_suma(horas, partes_de(
+                reparto_sin_titulo.get(f"SIN-MAPEO::{guid}"),
+                reparto_sin_destino.get(guid))),
+            tips=round(tips_de(display), 2),
+            prima=round(prima, 2),
+            **porque)
+        held_back.append(fila)
+        explicacion = porque["motivo"] + (
+            f"; {porque['detalle']}" if porque["detalle"] else "")
+        if not tiene_algo_retenido(fila):
+            # Checo en el periodo pero sus checadas suman cero. La limpieza de
+            # abajo saca su fila de la lista, asi que el aviso no puede decir
+            # RETENIDO ni mandar a pagarle: antes lo decia, "con 0.00 h", y su
+            # nombre salia en pantalla sin fila que lo respaldara. Solo se dice
+            # lo que se sabe (suman cero); si es por un turno abierto o uno
+            # cerrado en cero, eso lo dice su propio aviso.
+            avisar("informativo", "registro_sin_ligar_sin_horas",
+                f"{fila['nombre']} ({fila['sucursal']}) checo en este periodo, "
+                f"pero sus checadas suman 0 horas y no trae tips ni prima, asi "
+                f"que no esta en la lista de quien se paga a mano. Aun asi, "
+                f"{explicacion}. Conviene avisar a quien administra la "
+                f"herramienta para que quede ligado antes de que trabaje.",
+                nombre=fila["nombre"], sucursal=fila["sucursal"], toast_guid=guid)
+            continue
         avisar("accion", "retenido_sin_alta",
-            f"RETENIDO: {display.strip()} ({empleado['location']}) con "
-            f"{horas:.2f} h{f' y {prima:.2f} h de prima de meal' if prima > 0.005 else ''} "
-            f"no entra al CSV porque no tiene alta en Gusto. Hay que pagarle "
-            f"aparte o darlo de alta y repetir.")
+            f"RETENIDO: {fila['nombre']} ({fila['sucursal']}) con "
+            f"{horas:.2f} h{frase_del_reparto(fila)}"
+            f"{f' y {prima:.2f} h de prima de meal' if prima > 0.005 else ''} "
+            f"no entra al CSV: {explicacion}. Hay que {porque['que_hacer']}.",
+            retenido=fila["clave"], nombre=fila["nombre"],
+            sucursal=fila["sucursal"], toast_guid=guid, horas=fila["horas"])
 
     # Quien SI esta mapeado pero tiene horas sin destino no aparece en
     # pending_guids (no esta pendiente de confirmar), asi que necesita su propia
@@ -1289,22 +2285,26 @@ def build(client: ToastClient, start: date, end_inclusive: date,
             continue
         empleado = employees.get(guid) or {}
         prima = prima_retenida.pop(empleado.get("gusto_employee_id") or person_of(guid), 0.0)
-        held_back.append({
-            "nombre": (empleado.get("display") or guid).strip(),
-            "sucursal": empleado.get("location", ""),
-            "horas": round(horas, 2),
-            "tips": 0.0,
-            "prima": round(prima, 2),
-            "motivo": motivo_sin_destino.get(guid, "sus horas no tienen destino"),
-            "que_hacer": ("mapear ese job en job_map.csv o corregir el job del "
-                          "turno en Toast, y volver a generar"),
-        })
+        fila = fila_retenida(
+            f"toast:{guid}", (empleado.get("display") or guid).strip(),
+            sucursal=empleado.get("location", ""), toast_guid=guid,
+            horas=round(horas, 2),
+            **reparto_que_suma(horas, reparto_sin_destino.get(guid)),
+            prima=round(prima, 2),
+            caso="horas_sin_destino",
+            motivo=motivo_sin_destino.get(guid, "sus horas no tienen destino"),
+            que_hacer=("mapear ese job en job_map.csv o corregir el job del "
+                       "turno en Toast, y volver a generar"))
+        held_back.append(fila)
         avisar("accion", "horas_sin_renglon",
-            f"RETENIDO: {(empleado.get('display') or guid).strip()} con "
-            f"{horas:.2f} h{f' y {prima:.2f} h de prima de meal' if prima > 0.005 else ''} "
+            f"RETENIDO: {fila['nombre']} con "
+            f"{horas:.2f} h{frase_del_reparto(fila)}"
+            f"{f' y {prima:.2f} h de prima de meal' if prima > 0.005 else ''} "
             f"no entra al CSV porque "
             f"{motivo_sin_destino.get(guid, 'sus horas no tienen destino')}. "
-            f"Eso queda para pagarlo aparte.")
+            f"Eso queda para pagarlo aparte.",
+            retenido=fila["clave"], nombre=fila["nombre"],
+            sucursal=fila["sucursal"], toast_guid=guid, horas=fila["horas"])
 
     # El caso que no tenia aviso: tiene id de Gusto y ese id no esta en ningun
     # template.
@@ -1313,53 +2313,71 @@ def build(client: ToastClient, start: date, end_inclusive: date,
             continue
         quien = name_by_identity.get(employee_id, employee_id)
         prima = prima_retenida.pop(employee_id, 0.0)
-        held_back.append({
-            "nombre": quien.strip(),
-            "sucursal": "",
-            "horas": round(horas, 2),
-            "tips": 0.0,
-            "prima": round(prima, 2),
-            "motivo": (f"su id de Gusto ({employee_id}) no aparece en el template "
-                       f"de ninguna empresa"),
-            "que_hacer": ("volver a bajar el template de Gusto: si la persona ya "
-                          "no esta de alta ahi y sigue fichando en Toast, hay que "
-                          "decidir si se le paga y como"),
-        })
+        # La sucursal y el registro solo se dicen si ese id es de UN registro
+        # de Toast: con varios no se sabe de cual son las horas.
+        suyos = registros_de_pago.get(employee_id) or []
+        unico = employees[suyos[0]] if len(suyos) == 1 else {}
+        fila = fila_retenida(
+            f"gusto:{employee_id}", quien.strip(),
+            sucursal=unico.get("location", ""),
+            toast_guid=suyos[0] if len(suyos) == 1 else "",
+            horas=round(horas, 2),
+            **reparto_que_suma(horas, reparto_sin_titulo.get(employee_id)),
+            prima=round(prima, 2),
+            caso="id_fuera_de_la_plantilla",
+            motivo=(f"su id de Gusto ({employee_id}) no aparece en el template "
+                    f"de ninguna empresa"),
+            que_hacer=("volver a bajar el template de Gusto: si la persona ya "
+                       "no esta de alta ahi y sigue fichando en Toast, hay que "
+                       "decidir si se le paga y como"))
+        held_back.append(fila)
         avisar("accion", "retenido_sin_alta",
-            f"RETENIDO: {quien.strip()} con {horas:.2f} h"
+            f"RETENIDO: {quien.strip()} con {horas:.2f} h{frase_del_reparto(fila)}"
             f"{f' y {prima:.2f} h de prima de meal' if prima > 0.005 else ''} tiene id de Gusto "
             f"({employee_id}) pero ese id no esta en el template de ninguna "
             f"empresa, asi que sus horas no tienen renglon donde caer. Vuelve a "
-            f"bajar el template de Gusto y repite.")
+            f"bajar el template de Gusto y repite.",
+            retenido=fila["clave"], nombre=fila["nombre"],
+            sucursal=fila["sucursal"], toast_guid=fila["toast_guid"],
+            horas=fila["horas"])
 
     # Las horas de alguien que SI esta en Gusto pero cuyo job no tiene renglon
     # en el template. No es "sin alta en Gusto": la persona existe y cobra, lo
     # que falta es el renglon de ese puesto. Se dice distinto porque la accion
     # es distinta.
     for item in horas_sin_renglon:
-        held_back.append({
-            "nombre": item["nombre"],
-            "horas": round(item["horas"], 2),
-            "tips": 0.0,
-            "prima": 0.0,
-            "motivo": (f"trabajo '{item['title']}' y ese puesto no tiene renglon "
-                       f"en Gusto (tiene {', '.join(item['titles'])})"),
-            "que_hacer": ("agregar ese job en Gusto y volver a generar, o pagarle "
-                          "esas horas aparte con la tarifa que corresponda"),
-        })
+        suyos = [g for g in registros_de_pago.get(item["gusto_employee_id"]) or []
+                 if employees[g]["location"] == sucursal_de_empresa.get(item["company"])]
+        held_back.append(fila_retenida(
+            f"renglon:{item['gusto_employee_id']}:{item['company']}:{item['title']}",
+            item["nombre"],
+            sucursal=sucursal_de_empresa.get(item["company"], ""),
+            toast_guid=suyos[0] if len(suyos) == 1 else "",
+            horas=round(item["horas"], 2),
+            **reparto_que_suma(item["horas"], item["reparto"]),
+            caso="puesto_sin_renglon",
+            motivo=(f"trabajo '{item['title']}' y ese puesto no tiene renglon "
+                    f"en Gusto (tiene {', '.join(item['titles'])})"),
+            que_hacer=("agregar ese job en Gusto y volver a generar, o pagarle "
+                       "esas horas aparte con la tarifa que corresponda")))
 
     reported_held = {h["nombre"] for h in held_back}
     for who, amount in sorted(tips_held.items(), key=lambda x: -x[1]):
         if who.strip() in reported_held or amount <= 0.005:
             continue
-        held_back.append({
-            "nombre": who.strip(), "horas": 0.0, "tips": round(amount, 2), "prima": 0.0,
-            "motivo": "tiene tips en el reporte pero no se pudo resolver su identidad en Gusto",
-            "que_hacer": "revisar si es un registro duplicado o de baja en Toast",
-        })
+        de_quien, de_donde = registro_de_tips.get(who.strip(), ("", ""))
+        fila = fila_retenida(
+            f"tips:{who.strip()}", who.strip(),
+            sucursal=de_donde, toast_guid=de_quien or "",
+            tips=round(amount, 2),
+            caso="tips_sin_identidad",
+            motivo="tiene tips en el reporte pero no se pudo resolver su identidad en Gusto",
+            que_hacer="revisar si es un registro duplicado o de baja en Toast")
+        held_back.append(fila)
         avisar("accion", "retenido_tips_sin_identidad",
             f"RETENIDO: ${amount:,.2f} de tips de {who.strip()} no entran al CSV "
-            f"porque no se resolvio su identidad en Gusto.")
+            f"porque no se resolvio su identidad en Gusto.",
+            retenido=fila["clave"], nombre=fila["nombre"])
 
     # Prima que no encontro renglon de retenidos: se lista sola. Hoy no deberia
     # pasar —quien tiene prima tiene horas, y sus horas ya tienen renglon—, pero
@@ -1377,16 +2395,22 @@ def build(client: ToastClient, start: date, end_inclusive: date,
         if horas_prima <= 0.005:
             continue
         quien = nombre_de_clave(clave).strip()
-        held_back.append({
-            "nombre": quien, "horas": 0.0, "tips": 0.0,
-            "prima": round(horas_prima, 2),
-            "motivo": "tiene prima de meal y no hay renglon del CSV donde cobrarla",
-            "que_hacer": "pagarle la prima aparte, o darlo de alta en Gusto y volver a generar",
-        })
+        registro = clave.split("::", 1)[1] if clave.startswith("SIN-MAPEO::") else ""
+        fila = fila_retenida(
+            f"prima:{clave}", quien,
+            sucursal=(employees.get(registro) or {}).get("location", ""),
+            toast_guid=registro,
+            prima=round(horas_prima, 2),
+            caso="prima_sin_renglon",
+            motivo="tiene prima de meal y no hay renglon del CSV donde cobrarla",
+            que_hacer=("pagarle la prima a mano y avisar a quien administra la "
+                       "herramienta"))
+        held_back.append(fila)
         avisar("accion", "retenido_sin_alta",
             f"RETENIDO: {quien} tiene {horas_prima:.2f} h de prima de meal que no "
             f"entran al CSV porque no hay renglon donde cobrarlas. Hay que pagarla "
-            f"aparte.")
+            f"a mano.",
+            retenido=fila["clave"], nombre=fila["nombre"])
 
     # Turnos abiertos y auto-cerrados. audit_time_entry ya calcula las dos
     # banderas y _collect_exceptions las reporta, pero eso vive en la ruta de
@@ -1395,6 +2419,7 @@ def build(client: ToastClient, start: date, end_inclusive: date,
     # completa de esa persona se paga en $0.00 sin un solo aviso.
     abiertos = []
     auto_cerrados = []
+    cerrados_en_cero = []
     for row in audited:
         dia = ca_overtime.parse_business_date(row["business_date"])
         if not (start <= dia <= end_inclusive):
@@ -1407,6 +2432,16 @@ def build(client: ToastClient, start: date, end_inclusive: date,
             abiertos.append((quien, row["business_date"], row["location"]))
         elif row["auto_clocked_out"]:
             auto_cerrados.append((quien, row["business_date"], row["location"]))
+        # Un turno CON salida que Toast deja en 0 h pagables (regularHours y
+        # overtimeHours en cero o sin dato). Vale 0 en la nomina y nada lo
+        # decia. En los datos reales solo son checadas de segundos; por eso el
+        # aviso arranca arriba de unos minutos de reloj, entre entrada y salida.
+        if (row["start"] and row["end"] and row["payable_hours"] <= 0.005):
+            minutos = toast_payroll.elapsed_hours(row["start"], row["end"]) * 60
+            if minutos > MINUTOS_DE_UN_TURNO_EN_CERO:
+                cerrados_en_cero.append(
+                    (quien, row["business_date"], row["location"], minutos,
+                     row["employee_guid"], row.get("turno_guid")))
 
     for quien, dia, loc in sorted(abiertos):
         avisar("accion", "turno_sin_clock_out",
@@ -1417,6 +2452,299 @@ def build(client: ToastClient, start: date, end_inclusive: date,
         avisar("informativo", "turno_auto_cerrado",
             f"{quien}: el turno del {dia} en {loc} lo cerro Toast automaticamente, "
             f"no la persona. Las horas pueden no reflejar lo que trabajo.")
+    for quien, dia, loc, minutos, guid_de_toast, turno in sorted(
+            cerrados_en_cero, key=lambda c: (c[0], str(c[1]), c[2], c[3])):
+        avisar("accion", "turno_cerrado_en_cero",
+            f"{quien} tiene un turno cerrado el {dia_en_palabras(dia)} en {loc} "
+            f"que duro {duracion_en_palabras(minutos)} y en Toast vale 0 horas, "
+            f"asi que por ese turno no se le paga nada. Revisa en Toast las "
+            f"horas de ese turno; si las corrigen, vuelve a generar.",
+            nombre=quien.strip(), dia=str(dia), sucursal=loc,
+            minutos=round(minutos, 1), toast_guid=guid_de_toast, turno_guid=turno)
+
+    # ── explicaciones: datos y avisos que no deciden nada de lo que se paga ──
+    #
+    # Todo lo de este bloque se arma con el CSV ya decidido: no cambia ni una
+    # hora ni un dolar. Por eso va aislado. Si una explicacion tropieza con un
+    # dato raro de Toast, la nomina sale igual y se dice que esa parte no se
+    # pudo armar: el dia de pago, una nomina sin explicacion es mejor que
+    # ninguna nomina.
+    def sin_detener_la_nomina(que: str, armar, si_falla):
+        try:
+            return armar()
+        except Exception as error:
+            avisar("informativo", "explicacion_incompleta",
+                f"No se pudo armar {que} ({type(error).__name__}). Los archivos "
+                f"no cambian por esto: las horas, los tips y la prima son los de "
+                f"siempre. Avisa a quien administra la herramienta.")
+            return si_falla
+
+    del_periodo = [
+        row for row in audited
+        if start <= ca_overtime.parse_business_date(row["business_date"]) <= end_inclusive
+        and not (employees.get(row["employee_guid"]) or {}).get("excluir")]
+
+    def nombre_de_registro(guid_de_toast: str) -> str:
+        return ((employees.get(guid_de_toast) or {}).get("display")
+                or guid_de_toast or "").strip()
+
+    def explicar_el_reparto() -> list:
+        """Quien trae las horas en otra columna que en Toast, y por que.
+
+        Una entrada por persona y empresa, que es como se compara: su renglon
+        del archivo contra su renglon de Toast. Y un aviso por persona cuando
+        su septimo dia depende de una checada de minutos.
+        """
+        # Las horas de cada persona, leidas igual que las lee el motor.
+        horas_de_persona = {
+            persona: {ca_overtime.parse_business_date(d): float(h or 0.0)
+                      for d, h in dias.items()}
+            for persona, dias in person_days.items()}
+        registros_de_persona = defaultdict(set)
+        for row in audited:
+            if (employees.get(row["employee_guid"]) or {}).get("excluir"):
+                continue
+            if row["payable_hours"] > 0:
+                registros_de_persona[person_of(row["employee_guid"])].add(
+                    row["employee_guid"])
+        septimos_de = {
+            persona: septimos_dias(calculo, horas_de_persona.get(persona, {}),
+                                   start, end_inclusive)
+            for persona, calculo in overtime.items()}
+
+        # Lo que Toast dice de cada quien, por dia. La llave es la empresa y
+        # el id de pago: el renglon con el que se le paga.
+        unidades = {}
+        for row in del_periodo:
+            guid_de_toast = row["employee_guid"]
+            pago = ((employees.get(guid_de_toast) or {}).get("gusto_employee_id")
+                    or f"SIN-MAPEO::{guid_de_toast}")
+            unidad = unidades.setdefault((row["company"], pago), {
+                "persona": person_of(guid_de_toast), "sucursal": row["location"],
+                "registros": set(),
+                "dias": defaultdict(
+                    lambda: {"regular": 0.0, "overtime": 0.0, "horas": 0.0})})
+            unidad["registros"].add(guid_de_toast)
+            del_dia = unidad["dias"][ca_overtime.parse_business_date(row["business_date"])]
+            del_dia["regular"] += row["regular_hours"]
+            del_dia["overtime"] += row["overtime_hours"]
+            del_dia["horas"] += row["payable_hours"]
+
+        entradas = []
+        for (company, pago), unidad in sorted(unidades.items()):
+            persona = unidad["persona"]
+            entrada = reparto_contra_toast(
+                dict(unidad["dias"]), overtime.get(persona) or {},
+                horas_de_persona.get(persona, {}), septimos_de.get(persona, []),
+                varios_registros=len(registros_de_persona[persona]) > 1)
+            if entrada is None:
+                continue
+            # Lo que de verdad quedo escrito en su(s) renglon(es) del CSV.
+            renglones = [f for f in output.get(company, [])
+                         if f["gusto_employee_id"] == pago]
+            archivo = {
+                columna: round(sum(float(f[campo] or 0) for f in renglones), 2)
+                for columna, campo in (("regular", "regular_hours"),
+                                       ("overtime", "overtime_hours"),
+                                       ("doble", "double_overtime_hours"))}
+            con_horas = sum(1 for f in renglones if any(
+                (f[campo] or "") for campo in ("regular_hours", "overtime_hours",
+                                               "double_overtime_hours")))
+            en_el_archivo = sum(archivo.values())
+            # Cada celda del CSV se redondea a centesimos por su cuenta.
+            holgura = TOLERANCIA_DEL_REPARTO + 0.005 * max(0, con_horas - 1)
+            if en_el_archivo <= 0.005:
+                donde = "a_mano"
+            elif abs(entrada["horas"] - en_el_archivo) <= holgura:
+                donde = "archivo"
+            else:
+                donde = "parte"
+            if donde == "archivo":
+                # Para quien va completo en el archivo, lo que se explica es el
+                # ARCHIVO: Toast mas lo movido tiene que dar lo que se escribio.
+                # Asi, si un dia el CSV saliera distinto de lo que calculo el
+                # motor, esta entrada lo dice en vez de darlo por bueno.
+                residuo = {
+                    columna: archivo[columna] - entrada["toast"].get(columna, 0.0)
+                    - entrada["movido"][columna]
+                    for columna in COLUMNAS_DE_HORAS}
+                entrada["residuo"] = {c: round(v, 2) + 0.0 for c, v in residuo.items()}
+                entrada["explicado"] = all(
+                    abs(v) <= holgura + 1e-6 for v in residuo.values())
+            registros = sorted(unidad["registros"], key=nombre_de_registro)
+            en_toast = nombre_de_registro(registros[0])
+            entrada.update({
+                # Como aparece en el archivo, que es donde se busca; quien no
+                # va en el archivo, como esta en Toast.
+                "nombre": (f"{renglones[0]['last_name']}, "
+                           f"{renglones[0]['first_name']}".strip()
+                           if renglones and donde != "a_mano" else en_toast),
+                "nombre_en_toast": en_toast,
+                "empresa": company,
+                "sucursal": unidad["sucursal"],
+                "gusto_employee_id": "" if pago.startswith("SIN-MAPEO::") else pago,
+                "toast_guid": registros[0] if len(registros) == 1 else "",
+                # "archivo": todas sus horas van en el CSV; "a_mano": ninguna,
+                # se le paga a mano; "parte": unas si y otras no.
+                "donde": donde,
+                "archivo": archivo if donde != "a_mano" else None,
+                "horas_fuera_del_archivo": round(
+                    max(0.0, entrada["horas"] - en_el_archivo), 2),
+            })
+            entrada["por_que"] = por_que_del_reparto(entrada)
+            entradas.append(entrada)
+        entradas.sort(key=lambda e: (e["empresa"], norm(e["nombre"]),
+                                     e["gusto_employee_id"], e["toast_guid"]))
+
+        # El septimo dia que existe por una checada de minutos. El motor la
+        # cuenta como dia trabajado y asi se queda: aqui solo se pregunta.
+        for persona, septimos in sorted(septimos_de.items()):
+            casos = []
+            for septimo in septimos:
+                movimientos = [
+                    m for m in (
+                        {"horas": round(septimo["a_overtime"], 2),
+                         "de": "regular", "a": "overtime"},
+                        {"horas": round(septimo["doble_por_la_regla"], 2),
+                         "de": "overtime", "a": "doble"})
+                    if m["horas"] > 0.005]
+                if (not septimo["checadas"]
+                        or sum(m["horas"] for m in movimientos) <= TOLERANCIA_DEL_REPARTO):
+                    continue
+                casos.append({"septimo_dia": septimo["dia"].strftime("%Y%m%d"),
+                              "checadas": list(septimo["checadas"]),
+                              "movimientos": movimientos})
+            if not casos:
+                continue
+            registros = sorted(registros_de_persona[persona], key=nombre_de_registro)
+            sucursales = sorted({(employees.get(g) or {}).get("location", "")
+                                 for g in registros} - {""})
+            varias = sum(len(caso["checadas"]) for caso in casos) > 1
+            dicho = ". Ademas, ".join(
+                f"con {frase_de_checadas(caso['checadas'])} completa los siete "
+                f"dias de la semana, asi que el "
+                f"{dia_en_palabras(caso['septimo_dia'])} cuenta como su septimo "
+                f"dia seguido: {frase_de_movimientos(caso['movimientos'])}"
+                for caso in casos)
+            que_hacer = (
+                "Si esas checadas fueron un error de marcaje, borralas en Toast "
+                "y vuelve a generar: esas horas regresan a su columna. Si "
+                "fueron trabajo, dejalo asi."
+                if varias else
+                "Si esa checada fue un error de marcaje, borrala en Toast y "
+                "vuelve a generar: esas horas regresan a su columna. Si fue "
+                "trabajo, dejalo asi.")
+            avisar("accion", "septimo_dia_por_checada",
+                f"{nombre_de_registro(registros[0]) if registros else persona}"
+                f"{' (' + ', '.join(sucursales) + ')' if sucursales else ''}: "
+                f"{dicho}. {que_hacer}",
+                nombre=nombre_de_registro(registros[0]) if registros else persona,
+                sucursal=", ".join(sucursales),
+                toast_guid=registros[0] if len(registros) == 1 else "",
+                casos=casos,
+                horas=round(sum(m["horas"] for caso in casos
+                                for m in caso["movimientos"]), 2))
+        return entradas
+
+    reparto_distinto = sin_detener_la_nomina(
+        "la explicacion de por que el reparto de horas no es el de Toast",
+        explicar_el_reparto, [])
+
+    # Los turnos del periodo que alguien creo o edito en Toast DESPUES de que
+    # el periodo cerro. Este archivo los trae; uno generado antes, no. Paso de
+    # verdad: el periodo cerro un viernes y el sabado, entre las 12:00 y las
+    # 18:59, se crearon o editaron 24 turnos de 12 personas, y el archivo que
+    # ya se habia bajado dejo de coincidir con Toast sin que nada lo dijera.
+    # El clock-out de madrugada de un turno del viernes no cuenta: es anterior
+    # al cierre, que es el sabado a las 4 a.m.
+    cierre = toast_payroll.cierre_del_periodo(end_inclusive)
+
+    def turnos_tocados_despues_del_cierre() -> list:
+        tocados = []
+        for row in del_periodo:
+            creado = instante_de_toast(row.get("creado"))
+            modificado = instante_de_toast(row.get("modificado"))
+            despues = [t for t in (creado, modificado) if t is not None and t > cierre]
+            if not despues:
+                continue
+            tocados.append((max(despues), {
+                "nombre": nombre_de_registro(row["employee_guid"]),
+                "sucursal": row["location"],
+                "dia": str(row["business_date"]),
+                "horas": round(row["payable_hours"], 2),
+                "tocado_en": max(despues).isoformat(),
+                # Creado despues del cierre (capturado a mano, casi siempre) o
+                # creado a tiempo y editado despues.
+                "que": ("creado" if creado is not None and creado > cierre
+                        else "editado"),
+                "toast_guid": row["employee_guid"],
+                "turno_guid": row.get("turno_guid"),
+            }))
+        tocados.sort(key=lambda t: (t[0], t[1]["nombre"]), reverse=True)
+        lista = [turno for _cuando, turno in tocados]
+        if lista:
+            ultimo = tocados[0][0]
+            creados = sum(1 for t in lista if t["que"] == "creado")
+            personas = len({t["toast_guid"] for t in lista})
+            avisar("informativo", "turnos_tocados_despues_del_cierre",
+                f"Despues del cierre del periodo ({hora_en_palabras(cierre)}, "
+                f"hora de California) en Toast se crearon o editaron "
+                f"{len(lista)} turno(s) de {personas} persona(s) de este "
+                f"periodo ({creados} creado(s) y {len(lista) - creados} "
+                f"editado(s)); el ultimo cambio fue el "
+                f"{hora_en_palabras(ultimo)}. Este archivo YA trae esos "
+                f"cambios. Si tienes otro archivo de este periodo generado "
+                f"antes de esa hora, ya no coincide con Toast: hay que volver a "
+                f"generar y usar el nuevo.",
+                turnos=len(lista), personas=personas, creados=creados,
+                editados=len(lista) - creados, ultimo_cambio=ultimo.isoformat(),
+                cierre=cierre.isoformat())
+        return lista
+
+    tocados_despues = sin_detener_la_nomina(
+        "la lista de turnos tocados en Toast despues del cierre",
+        turnos_tocados_despues_del_cierre, [])
+
+    # Un tipo de descanso que no esta en ninguna de las dos listas se toma como
+    # descanso NO pagado y no cuenta como comida, sin decir nada. Asi estuvo
+    # meses el descanso pagado de 10 minutos de una sucursal. Aqui no se cambia
+    # como se decide ninguna violacion: solo se dice que aparecio.
+    def descansos_de_tipo_desconocido() -> list:
+        conocidos = (toast_payroll.MEAL_BREAK_TYPE_GUIDS
+                     | toast_payroll.PAID_REST_BREAK_TYPE_GUIDS)
+        vistos = defaultdict(list)
+        for row in audited:
+            if not (start <= ca_overtime.parse_business_date(row["business_date"])
+                    <= end_inclusive):
+                continue
+            for descanso in row["breaks"]:
+                tipo = descanso.get("break_type_guid") or ""
+                if tipo not in conocidos:
+                    vistos[(row["location"], tipo)].append(
+                        descanso.get("duration_minutes"))
+        lista = []
+        for (sucursal, tipo), duraciones in sorted(vistos.items()):
+            medidas = [d for d in duraciones if d is not None]
+            mediana = round(statistics.median(medidas), 1) if medidas else None
+            lista.append({"sucursal": sucursal, "tipo": tipo,
+                          "descansos": len(duraciones), "minutos_mediana": mediana})
+            avisar("informativo", "descanso_de_tipo_desconocido",
+                f"{sucursal}: {len(duraciones)} descanso(s) de un tipo que la "
+                f"herramienta no conoce "
+                f"({'tipo ' + tipo if tipo else 'sin tipo'}), "
+                + (f"con duracion mediana de {minutos_en_palabras(mediana)}"
+                   if mediana is not None else "sin duracion registrada")
+                + ". No esta en la lista de descansos de comida ni en la de "
+                  "descansos pagados, asi que se toma como descanso NO pagado y "
+                  "no cuenta como comida. Avisa a quien administra la "
+                  "herramienta para que lo clasifique.",
+                # "tipo" ya es el tipo del aviso: el del descanso va con su nombre.
+                sucursal=sucursal, tipo_de_descanso=tipo,
+                descansos=len(duraciones), minutos_mediana=mediana)
+        return lista
+
+    descansos_sin_clasificar = sin_detener_la_nomina(
+        "la revision de los tipos de descanso", descansos_de_tipo_desconocido, [])
 
     for clave, nombre in sorted(sin_confirmar.items()):
         avisar("accion", "confirmar_identidad",
@@ -1431,14 +2759,42 @@ def build(client: ToastClient, start: date, end_inclusive: date,
     # perderse y el programa devolvia exito. Es el guardian que habria atrapado
     # los bugs ya conocidos.
     hours_reported = 0.0
+    horas_excluidas = defaultdict(float)
     for row in audited:
         dia = ca_overtime.parse_business_date(row["business_date"])
         if not (start <= dia <= end_inclusive):
             continue
         employee = employees.get(row["employee_guid"]) or {}
         if employee.get("excluir"):
+            horas_excluidas[row["employee_guid"]] += row["payable_hours"]
             continue
         hours_reported += row["payable_hours"]
+
+    # Los registros marcados EXCLUIR no entran a ninguna cuenta: ni al CSV, ni
+    # a retenidos, ni al cuadre. Para una cuenta de dispositivo esta bien. Pero
+    # la marca la pone build_maps por un pedazo del nombre ("training", "login",
+    # "kds"), y si quien quedo excluido es una persona que trabajo, sus horas
+    # desaparecian sin fila y sin aviso. Esto NO cambia nada de lo que se paga:
+    # solo lo dice, con nombre y horas, para que alguien lo revise.
+    excluidos_con_horas = []
+    for guid_de_toast, horas in sorted(horas_excluidas.items()):
+        if horas <= 0.005:
+            continue
+        empleado = employees.get(guid_de_toast) or {}
+        excluidos_con_horas.append({
+            "nombre": (empleado.get("display") or guid_de_toast).strip(),
+            "sucursal": empleado.get("location", ""),
+            "toast_guid": guid_de_toast,
+            "horas": round(horas, 2),
+        })
+    for excluido in sorted(excluidos_con_horas, key=lambda e: -e["horas"]):
+        avisar("informativo", "excluido_con_horas",
+            f"{excluido['nombre']} ({excluido['sucursal']}) esta marcado EXCLUIR "
+            f"en el mapeo de empleados y tiene {excluido['horas']:.2f} h en este "
+            f"periodo. Esas horas no van al CSV ni a la lista de quien se paga a "
+            f"mano. Revisa si debe seguir excluido: si es una persona y no una "
+            f"cuenta de dispositivo, esas horas se le deben.",
+            **excluido)
 
     # Al CSV va lo que se ESCRIBE, y se mide de los renglones, como las horas.
     # Medirlo de las celdas era comparar el reporte contra si mismo: si Bonita
@@ -1451,16 +2807,19 @@ def build(client: ToastClient, start: date, end_inclusive: date,
     tips_a_mano = sum(t["cheque"] + t["efectivo"] + t["gratuity"]
                       for t in tips_a_mano_por_renglon)
     for quien, monto in sorted(tips_no_persona.items(), key=lambda x: -x[1]):
-        held_back.append({
-            "nombre": quien, "horas": 0.0, "tips": round(monto, 2), "prima": 0.0,
-            "motivo": "tips que el pool de Toast dejo en una cuenta que no es persona",
-            "que_hacer": "revisar en Tips Manager a quien le corresponden; en "
-                         "California los tips son propiedad de los empleados",
-        })
+        fila = fila_retenida(
+            f"cuenta:{quien}", quien,
+            tips=round(monto, 2),
+            caso="cuenta_que_no_es_persona",
+            motivo="tips que el pool de Toast dejo en una cuenta que no es persona",
+            que_hacer="revisar en Tips Manager a quien le corresponden; en "
+                      "California los tips son propiedad de los empleados")
+        held_back.append(fila)
         avisar("accion", "tips_sin_dueno",
             f"${monto:,.2f} de tips quedaron en la cuenta '{quien}', que no es una "
             f"persona, asi que no llegan a nadie. Decidir en Tips Manager a quien "
-            f"corresponden; en California los tips son propiedad de los empleados.")
+            f"corresponden; en California los tips son propiedad de los empleados.",
+            retenido=fila["clave"], nombre=fila["nombre"])
 
     gap = (tips_reported_total - placed - tips_a_mano
            - sum(tips_held.values()) - sum(tips_no_persona.values()))
@@ -1516,8 +2875,7 @@ def build(client: ToastClient, start: date, end_inclusive: date,
                 return pagado
         return ""
 
-    held_back[:] = [h for h in held_back
-                    if h["horas"] > 0.005 or h["tips"] > 0.005 or h["prima"] > 0.005]
+    held_back[:] = [h for h in held_back if tiene_algo_retenido(h)]
     for h in held_back:
         parecido = se_parece_a_alguien_pagado(h["nombre"])
         if parecido:
@@ -1532,7 +2890,8 @@ def build(client: ToastClient, start: date, end_inclusive: date,
                 f"${h['tips']:,.2f}, y su nombre se parece a '{parecido}', que si "
                 f"entra al CSV. Revisa si es la misma persona con dos registros "
                 f"en Toast o si son dos personas: de eso depende cuanto se le "
-                f"paga a cada una.")
+                f"paga a cada una.",
+                retenido=h["clave"], nombre=h["nombre"])
 
     hours_held = sum(h["horas"] for h in held_back)
     hueco_horas = hours_reported - hours_placed - hours_held
@@ -1561,6 +2920,11 @@ def build(client: ToastClient, start: date, end_inclusive: date,
     # nombres ni correos — porque se pensó para pegarse en un chat o un correo.
     # Los nombres que si importan ya salen en problems/revisar/warnings.
     diag_loc = {}
+    # Lo que se leyo de Toast en el periodo, por sucursal con empresa de Gusto:
+    # TODO lo leido, tambien lo de registros EXCLUIR, que va contado aparte. Se
+    # guarda junto a los archivos para que el cuadre pueda decir si Toast cambio
+    # despues de generar.
+    horas_de_toast = {}
     for location in locations:
         nombre_loc = location["short"]
         # Solo el periodo. `audited` arranca 7 dias antes para poder ver
@@ -1578,6 +2942,17 @@ def build(client: ToastClient, start: date, end_inclusive: date,
             for v in r["violations"]:
                 viol[v] += 1
         meals = [b for r in del_loc for b in r["breaks"] if b["is_meal_type"]]
+        if location["configured"]:
+            horas_de_toast[nombre_loc] = {
+                "guid": location["guid"],
+                "company": location["company"],
+                "turnos": len(del_loc),
+                "horas": round(sum((r["payable_hours"] for r in del_loc), 0.0), 2),
+                "horas_excluidas": round(sum(
+                    (r["payable_hours"] for r in del_loc
+                     if (employees.get(r["employee_guid"]) or {}).get("excluir")),
+                    0.0), 2),
+            }
         diag_loc[nombre_loc] = {
             "mapeada": location["configured"],
             "template": (location["template"] if location["configured"] else ""),
@@ -1611,6 +2986,21 @@ def build(client: ToastClient, start: date, end_inclusive: date,
             comp: len(filas or []) for comp, filas in sorted((tip_reports or {}).items())},
         "por_sucursal": diag_loc,
         "companias_sin_procesar": [l["company"] for l in sin_procesar],
+        "turnos_repetidos": {loc: len(de_mas)
+                             for loc, de_mas in sorted(turnos_repetidos.items())},
+        # Sin nombres: cuantas horas tiene cada registro excluido, y donde.
+        "excluidos_con_horas": [{"sucursal": e["sucursal"], "horas": e["horas"]}
+                                for e in excluidos_con_horas],
+        "toast_leido_en": leido_en.isoformat(),
+        "cierre_del_periodo": cierre.isoformat(),
+        "turnos_tocados_despues_del_cierre": {
+            "turnos": len(tocados_despues),
+            "personas": len({t["toast_guid"] for t in tocados_despues}),
+            "creados": sum(1 for t in tocados_despues if t["que"] == "creado"),
+            "editados": sum(1 for t in tocados_despues if t["que"] == "editado"),
+            "ultimo_cambio": tocados_despues[0]["tocado_en"] if tocados_despues else "",
+        },
+        "descansos_sin_clasificar": descansos_sin_clasificar,
     }
 
     return {"by_company": output, "problems": sorted(set(problems)),
@@ -1635,12 +3025,45 @@ def build(client: ToastClient, start: date, end_inclusive: date,
             "tips_no_persona": tips_no_persona,
             "warnings": sorted(set(warnings)), "held_back": held_back,
             "avisos": avisos,
+            # Horas de registros marcados EXCLUIR. No entran al cuadre de
+            # arriba; se exponen para que nadie tenga que adivinar por que Toast
+            # trae mas horas que "entro".
+            "hours_excluded": round(sum(e["horas"] for e in excluidos_con_horas), 2),
+            "excluidos_con_horas": excluidos_con_horas,
+            # Lo leido de Toast por sucursal: va al registro de la corrida.
+            "horas_de_toast": horas_de_toast,
+            # Cuando se leyo Toast (hora de California) y cuando cerro el
+            # periodo: el sabado a las 4 a.m.
+            CLAVE_HORA_DE_LECTURA: leido_en,
+            "cierre_del_periodo": cierre.isoformat(),
+            # Quien trae las horas en otra columna que en Toast, y por que. El
+            # total de horas de cada persona es el mismo.
+            "reparto_distinto": reparto_distinto,
+            # Turnos del periodo creados o editados en Toast despues del cierre.
+            "turnos_tocados_despues_del_cierre": tocados_despues,
+            # Tipos de descanso que no estan en ninguna de las dos listas.
+            "descansos_sin_clasificar": descansos_sin_clasificar,
             # Empresas que esta corrida NO genero porque no se subio su reporte
             # de tips. La pantalla lo dice para que nadie crea que ya acabo.
             "companias_sin_procesar": [l["company"] for l in sin_procesar],
             # Con que codigo se armo: la pantalla no muestra uno de otra version.
             "version": VERSION_DEL_RESULTADO,
             "diagnostico": diagnostico}
+
+
+def retenidos_avisados_sin_fila(resultado: dict) -> list:
+    """Avisos que anuncian a alguien retenido sin que este en la lista. Debe ser [].
+
+    Es la invariante que se rompio cuando un filtro borraba filas de la lista
+    despues de emitido el aviso: el nombre salia en pantalla y sus horas no
+    estaban en ningun lado. Cada aviso de ese tipo lleva en `retenido` la clave
+    de su fila, asi que se comprueba con datos y no leyendo las frases: la
+    prueba anterior buscaba el texto "RETENIDO" en una lista donde esos avisos
+    nunca estuvieron, y pasaba siempre.
+    """
+    claves = {fila.get("clave") for fila in resultado.get("held_back") or []}
+    return [aviso["texto"] for aviso in resultado.get("avisos") or []
+            if aviso.get("retenido") and aviso["retenido"] not in claves]
 
 
 def formatear_diagnostico(resultado: dict, start: date, end_inclusive: date) -> str:
@@ -1657,6 +3080,9 @@ def formatear_diagnostico(resultado: dict, start: date, end_inclusive: date) -> 
 
     w("=" * 72)
     w(f"  DIAGNOSTICO DE LA CORRIDA   {start} a {end_inclusive}")
+    leido_en = resultado.get(CLAVE_HORA_DE_LECTURA) or d.get("toast_leido_en")
+    if leido_en:
+        w(f"  Toast leido el {hora_en_palabras(leido_en)}, hora de California")
     w("=" * 72)
 
     w("")
@@ -1720,6 +3146,19 @@ def formatear_diagnostico(resultado: dict, start: date, end_inclusive: date) -> 
                   resultado.get("premium_held", 0.0))
     w(f"  prima  entro {pr:>10,.2f}  al CSV {pc:>10,.2f}  retenido {ph:>9,.2f}"
       f"  SIN EXPLICAR {pr - pc - ph:>+9,.2f}   (horas de break premium)")
+    # Lo que queda FUERA del cierre de horas. Sin esta linea, quien compara
+    # contra Toast ve mas horas alla que en "entro" y no tiene de donde saber
+    # por que. Los nombres van abajo, en los avisos.
+    excluidos = d.get("excluidos_con_horas") or []
+    if excluidos:
+        w(f"  horas de registros EXCLUIR {sum(e['horas'] for e in excluidos):>8,.2f}"
+          f"  en {len(excluidos)} registro(s): no entran al cierre ni se pagan; "
+          f"revisar si deben seguir excluidos")
+        for e in excluidos:
+            w(f"     {e['horas']:>8,.2f} h  {e['sucursal']}")
+    for loc, cuantos in (d.get("turnos_repetidos") or {}).items():
+        w(f"  turnos repetidos quitados  {cuantos:>8}  en {loc} "
+          f"(Toast devolvio el mismo turno mas de una vez)")
 
     w("")
     w("LOS CSV")
@@ -1761,10 +3200,64 @@ def formatear_diagnostico(resultado: dict, start: date, end_inclusive: date) -> 
                  if h["horas"] > 0 or h["tips"] > 0 or h.get("prima", 0) > 0]
     if retenidos:
         w("")
-        w(f"NO ENTRARON AL CSV ({len(retenidos)})")
+        w(f"NO ENTRARON AL CSV ({len(retenidos)})   se pagan a mano con estas horas")
         for h in retenidos:
-            w(f"  {h['horas']:>8,.2f} h  ${h['tips']:>9,.2f}  prima {h.get('prima', 0):>5,.2f} h"
+            w(f"  {h['horas']:>8,.2f} h  {reparto_en_columnas(h):<34}"
+              f"  ${h['tips']:>9,.2f}  prima {h.get('prima', 0):>5,.2f} h"
               f"   {h['motivo']}")
+
+    # Quien trae las horas en otra columna que en Toast. Sin nombres, como el
+    # resto de este reporte: los nombres van en la pantalla y, cuando hay algo
+    # que decidir, en los avisos de abajo.
+    distintos = resultado.get("reparto_distinto")
+    if distintos is not None:
+        w("")
+        w(f"REPARTO DISTINTO AL DE TOAST ({len(distintos)})   el total de horas de "
+          f"cada persona es el de Toast; cambia en que columna caen")
+        va_en = {"archivo": "va en el archivo", "a_mano": "se paga a mano",
+                 "parte": "parte en el archivo y parte a mano"}
+        for e in distintos:
+            nuestro = e.get("archivo") or e["herramienta"]
+            w(f"  {e['sucursal']:<16} Toast reg {e['toast']['regular']:>7,.2f}"
+              f"  OT {e['toast']['overtime']:>6,.2f}   ->   reg {nuestro['regular']:>7,.2f}"
+              f"  OT {nuestro['overtime']:>6,.2f}  DT {nuestro['doble']:>5,.2f}"
+              f"   {va_en.get(e.get('donde'), '')}")
+            for m in e["motivos"]:
+                cuando = dia_en_palabras(m["dia"]) if m["dia"] else "todo el periodo"
+                checadas = (f"   ({frase_de_checadas(m['checadas'])})"
+                            if m.get("checadas") else "")
+                w(f"       {cuando:<20} {m['regla']:<26} {m['horas']:>6,.2f} h de "
+                  f"{m['de']} a {m['a']}{checadas}")
+            if not e.get("explicado", True):
+                w(f"       SIN EXPLICAR: {frase_del_residuo(e['residuo'])}")
+
+    tocados = resultado.get("turnos_tocados_despues_del_cierre") or []
+    if tocados:
+        resumen = d.get("turnos_tocados_despues_del_cierre") or {}
+        w("")
+        w(f"TURNOS TOCADOS EN TOAST DESPUES DEL CIERRE ({len(tocados)})")
+        w(f"  cierre del periodo   {hora_en_palabras(d.get('cierre_del_periodo', ''))}"
+          f", hora de California")
+        w(f"  {len(tocados)} turno(s) de {resumen.get('personas', '?')} persona(s): "
+          f"{resumen.get('creados', '?')} creado(s) y {resumen.get('editados', '?')} "
+          f"editado(s) despues del cierre")
+        w(f"  ultimo cambio        {hora_en_palabras(tocados[0]['tocado_en'])}")
+        w("  este archivo ya los trae; uno generado antes de esa hora ya no "
+          "coincide con Toast")
+        for t in tocados:
+            w(f"     {dia_en_palabras(t['dia']):<20} {t['horas']:>6,.2f} h  "
+              f"{t['que']:<8} {hora_en_palabras(t['tocado_en'])}   {t['sucursal']}")
+
+    sin_clasificar = d.get("descansos_sin_clasificar") or []
+    if sin_clasificar:
+        w("")
+        w(f"TIPOS DE DESCANSO SIN CLASIFICAR ({len(sin_clasificar)})   se toman como "
+          f"descanso no pagado y no cuentan como comida")
+        for s in sin_clasificar:
+            mediana = ("sin duracion" if s["minutos_mediana"] is None
+                       else f"mediana {s['minutos_mediana']:.1f} min")
+            w(f"  {s['sucursal']:<16} {s['descansos']:>4} descanso(s)  {mediana:<20} "
+              f"tipo {s['tipo'] or '(sin tipo)'}")
 
     for etiqueta, clave in (("BLOQUEA", "problems"), ("PARA REVISAR", "revisar"),
                             ("AVISOS", "warnings")):
@@ -1795,9 +3288,15 @@ def main() -> int:
         print(f"El rango mide {span} dias y el periodo son 14 (cada dos viernes).",
               file=sys.stderr)
         return 2
-    if args.end >= date.today() and not args.force:
-        print(f"El periodo termina el {args.end} y hoy es {date.today()}: todavia "
-              "hay gente fichando. Corre el export cuando el periodo cierre.",
+    # El dia de negocio de California, no la fecha del servidor: en la nube el
+    # reloj va en UTC y daba el periodo por cerrado desde el viernes a las 4 de
+    # la tarde.
+    hoy = toast_payroll.dia_de_negocio()
+    if args.end >= hoy and not args.force:
+        print(f"El periodo termina el {args.end} y el dia de negocio de hoy en "
+              f"California es {hoy}: todavia hay gente fichando. El periodo cierra "
+              f"el {hora_en_palabras(toast_payroll.cierre_del_periodo(args.end))}, "
+              f"hora de California; corre el export despues de esa hora.",
               file=sys.stderr)
         return 2
 
@@ -1821,6 +3320,8 @@ def main() -> int:
 
     print(f"Generando: {args.start} -> {args.end} ({span} dias)")
     result = build(client, args.start, args.end, tip_reports)
+    print(f"  Toast leido el {hora_en_palabras(result[CLAVE_HORA_DE_LECTURA])}, "
+          f"hora de California")
 
     if result.get("revisar"):
         print()
@@ -1848,15 +3349,12 @@ def main() -> int:
         print("  " + "=" * 60)
         return 3
 
-    os.makedirs(args.out_dir, exist_ok=True)
-    stamp = f"{args.start:%Y%m%d}_{args.end:%Y%m%d}"
+    # Los archivos los escribe la misma funcion que usa la pantalla: los CSV,
+    # la lista de retenidos y el registro de la corrida.
+    escritos = escribir_corrida(result, args.start, args.end, args.out_dir)
 
-    for company, rows in sorted(result["by_company"].items()):
-        if not rows:
-            continue
-        path = os.path.join(args.out_dir,
-                            f"gusto_import_{slug(company)}_{stamp}.csv")
-        write_csv(path, rows, GUSTO_COLUMNS)
+    for company, path in sorted(escritos["csv"].items()):
+        rows = result["by_company"][company]
         suma = lambda col: sum(float(r[col] or 0) for r in rows)
         print()
         print(f"  {company}: {len(rows)} renglones -> {path}")
@@ -1873,18 +3371,33 @@ def main() -> int:
 
     held = result.get("held_back") or []
     if held:
-        held_path = os.path.join(args.out_dir, f"retenidos_{stamp}.csv")
-        write_csv(held_path, held, ["nombre", "horas", "tips", "prima", "motivo", "que_hacer"])
         print()
         print("  " + "!" * 60)
         print(f"  {len(held)} persona(s) NO entraron al CSV, con "
-              f"{sum(h['horas'] for h in held):.2f} h sin pagar:")
+              f"{sum(h['horas'] for h in held):.2f} h que hay que pagar a mano:")
         for item in held:
             print(f"    {item['nombre']:<28} {item['horas']:>8.2f} h  "
+                  f"{reparto_en_columnas(item):<34}  "
                   f"${item.get('tips', 0):>9,.2f} de tips y service charges  "
                   f"{item.get('prima', 0):>5.2f} h de prima")
-        print(f"  Detalle: {held_path}")
+        print(f"  Por que no entro cada una y que hacer: {escritos['retenidos']}")
         print("  " + "!" * 60)
+
+    distintos = result.get("reparto_distinto") or []
+    if distintos:
+        print()
+        print(f"  {len(distintos)} persona(s) traen horas en otra columna que en "
+              f"Toast. El total de horas")
+        print("  de cada una es el mismo; cambia por el septimo dia seguido o por "
+              "pasar de 12 h:")
+        for item in distintos:
+            nuestro = item.get("archivo") or item["herramienta"]
+            print(f"    {item['nombre']:<28} Toast reg {item['toast']['regular']:>7.2f} "
+                  f"OT {item['toast']['overtime']:>6.2f}  ->  "
+                  f"reg {nuestro['regular']:>7.2f} OT {nuestro['overtime']:>6.2f} "
+                  f"DT {nuestro['doble']:>5.2f}"
+                  + ("" if item.get("explicado", True) else "   SIN EXPLICAR, revisar"))
+        print("  El porque de cada una, dia por dia, esta en la pantalla.")
 
     print()
     print("  Revisa el CSV antes de subirlo. Se sube en:")
