@@ -1,3 +1,6 @@
 streamlit>=1.38
 pandas>=2.0
 pyflakes
+
+psycopg[binary]>=3.2,<4
+cryptography>=44,<48

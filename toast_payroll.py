@@ -18,6 +18,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import defaultdict
+from contextvars import ContextVar
 from datetime import date, datetime, time, timedelta
 # Se importa solo sleep: 'import time' quedaria pisado por el time de
 # datetime que se usa abajo para time.min, y time.sleep lanzaria AttributeError.
@@ -82,10 +83,19 @@ PLACEHOLDER_EMAIL_MARKERS = ("@example.com",)
 # un temporal de la sesion y los archivos se suben por el navegador, de modo que
 # el repo no lleve ni un nombre ni un sueldo.
 DATA_DIR = os.environ.get("PAYROLL_DATA_DIR", "")
+_SESSION_DATA_DIR = ContextVar("payroll_session_data_dir", default=None)
+
+
+def set_session_data_dir(directory):
+    """Cada hilo de Streamlit tiene su propia configuración, no un global mutable."""
+    _SESSION_DATA_DIR.set(directory)
 
 
 def data_path(nombre: str) -> str:
-    return os.path.join(DATA_DIR, nombre) if DATA_DIR else nombre
+    directory = _SESSION_DATA_DIR.get()
+    if directory is None:
+        directory = DATA_DIR
+    return os.path.join(directory, nombre) if directory else nombre
 
 
 EMPLOYEE_MAP_PATH = os.environ.get("PAYROLL_EMPLOYEE_MAP", "")

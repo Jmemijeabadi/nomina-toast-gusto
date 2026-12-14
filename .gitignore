@@ -31,3 +31,10 @@ PRUEBA_DE_SUBIDA.md
 # Registro de cada corrida de la linea de comandos: totales por sucursal y la
 # huella de los turnos. No trae nombres, pero es salida, no codigo.
 corrida_*.json
+
+# Nunca almacenar credenciales de OAuth ni del vault
+credentials.toml
+*.key
+.gusto/
+gusto-bonita/
+gusto-gaslamp/

@@ -21,6 +21,7 @@ los viewers.
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import re
 import shutil
@@ -34,6 +35,7 @@ import pandas as pd
 import streamlit as st
 
 import gusto_export
+import gusto_streamlit
 import toast_payroll
 from toast_payroll import (ToastClient, previous_closed_pay_period,
                            resolve_locations)
@@ -676,7 +678,7 @@ def aplicar_configuracion_subida(ruta: str, contenido: bytes) -> bool:
 def huella_de_entradas(inicio, fin, subidos: dict) -> tuple:
     """Lo que determina un resultado: el periodo y QUE archivos se subieron."""
     archivos = tuple(sorted(
-        (empresa, getattr(a, "name", ""), getattr(a, "size", 0))
+        (empresa, getattr(a, "name", ""), hashlib.sha256(a.getvalue()).hexdigest())
         for empresa, a in (subidos or {}).items()))
     return (inicio, fin, archivos)
 
@@ -709,7 +711,7 @@ def get_client() -> ToastClient:
 
 
 @st.cache_data(ttl=600, show_spinner=False)
-def get_locations() -> list:
+def get_locations(config_dir: str = "") -> list:
     return resolve_locations(get_client())
 
 
@@ -726,11 +728,11 @@ def periodos_recientes(cuantos: int = 8) -> list:
 
 
 @st.cache_data(ttl=600, show_spinner=False)
-def plantillas_por_sucursal() -> dict:
+def plantillas_por_sucursal(config_dir: str = "") -> dict:
     """{sucursal: nombres de su gente}, para reconocer de quien es cada reporte."""
     cliente = get_client()
     plantillas = {}
-    for location in get_locations():
+    for location in get_locations(config_dir):
         if not location["configured"]:
             continue
         nombres = set()
@@ -786,9 +788,7 @@ with st.sidebar:
     # commitear, por ejemplo cuando entra alguien nuevo y hay que actualizar el
     # mapeo a mitad de una quincena.
     propios = st.session_state.get("dir_config")
-    if propios:
-        os.environ["PAYROLL_DATA_DIR"] = propios
-        toast_payroll.DATA_DIR = propios
+    toast_payroll.set_session_data_dir(propios)
 
     faltan_config = [n for n in ARCHIVOS_CONFIG
                      if not os.path.exists(toast_payroll.data_path(n))]
@@ -811,8 +811,7 @@ with st.sidebar:
                 if os.path.exists(origen):
                     shutil.copy(origen, os.path.join(propios, nombre))
             st.session_state["dir_config"] = propios
-            os.environ["PAYROLL_DATA_DIR"] = propios
-            toast_payroll.DATA_DIR = propios
+            toast_payroll.set_session_data_dir(propios)
 
         for nombre, etiqueta in ARCHIVOS_CONFIG.items():
             subido = st.file_uploader(etiqueta, type=["csv"], key=f"cfg_{nombre}")
@@ -835,7 +834,7 @@ with st.sidebar:
     st.divider()
 
     try:
-        locations = get_locations()
+        locations = get_locations(propios or "")
         for location in locations:
             marca = "✅" if location["configured"] else "⚠️"
             st.write(f"{marca} {location['short']}")
@@ -857,6 +856,8 @@ with st.sidebar:
     if st.button("Correr los tests", width="stretch"):
         with st.spinner("Corriendo…"):
             entorno = dict(os.environ)
+            if propios:
+                entorno["PAYROLL_DATA_DIR"] = propios
             # Los tests del contrato del CSV leen PAYROLL_CSV_DIR. Si no se les
             # apunta a los CSV recien generados, se SALTAN, y unittest devuelve 0
             # cuando algo se salta: el boton decia "todos pasan" sin haber
@@ -907,6 +908,8 @@ with st.sidebar:
 # ───────────────────────────── paso 1: periodo ─────────────────────────────
 
 st.title("Nomina: de Toast a Gusto")
+
+gusto_streamlit.calendar_panel()
 
 st.subheader("1. Elige el periodo")
 
@@ -966,7 +969,7 @@ subidos = {}
 # —quien subio dos espera dos archivos de Gusto, no uno—.
 con_problema = []
 if archivos:
-    plantillas = plantillas_por_sucursal()
+    plantillas = plantillas_por_sucursal(propios or "")
     for archivo in archivos:
         rango = fechas_del_nombre(archivo.name)
         if rango and rango != (inicio, fin):
@@ -1451,3 +1454,9 @@ if resultado and vigente:
                        f"{gusto_export.sufijo_de_lectura(leido_en)}.txt"),
             mime="text/plain")
         st.code(reporte, language="text")
+
+
+# Integración opcional: mantiene el flujo original de CSV.
+if resultado and vigente and not con_problema:
+    gusto_streamlit.render(resultado, inicio, fin, corrida_detenida(resultado),
+                           periodo_abierto(fin), NOMBRE_EMPRESA)
