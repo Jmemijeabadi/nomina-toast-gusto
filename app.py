@@ -953,10 +953,10 @@ if periodo_abierto(fin):
 # se quedaba sin casilla. Paso al aparecer Tacos El Franc - Fresno.
 con_empresa = [l for l in locations if l["configured"]]
 
-gusto_streamlit.catalog_panel(get_client(), locations)
 managed_mapping = gusto_mapping_ui.panel(get_client(), locations, (inicio, fin))
+debug_slot = st.empty()
 
-st.subheader("2. Sube los reportes de tips")
+st.subheader("3. Sube los reportes de tips" if gusto_streamlit.configured() else "2. Sube los reportes de tips")
 st.caption("En Toast Web: **Reports → Labor → Tip management**, vista **By Day**, "
            f"con el rango **{inicio:%Y-%m-%d}** a **{fin:%Y-%m-%d}**, una vez por "
            f"sucursal. **Suelta los archivos aqui juntos:** no importa como se "
@@ -1055,11 +1055,12 @@ elif subidos and faltantes:
 
 # ───────────────────────────── paso 3: generar ─────────────────────────────
 
-st.subheader("3. Genera los CSV")
+st.subheader("4. Genera y revisa la nómina" if gusto_streamlit.configured() else "3. Genera los CSV")
 
 if st.button("Generar", type="primary", disabled=not subidos or bool(con_problema),
              width="stretch"):
     try:
+        st.session_state.setdefault("debug_errors_v5", {}).pop("generate", None)
         reportes = {company: gusto_export.load_tip_report(archivo)
                     for company, archivo in subidos.items()}
         snapshot = None
@@ -1088,16 +1089,22 @@ if st.button("Generar", type="primary", disabled=not subidos or bool(con_problem
         st.session_state["dir_csv"] = destino
         st.session_state["periodo_csv"] = escritos["marca"]
         st.session_state["resultado"] = resultado
-        st.session_state['mapping_work_index_v4'] = {'period':(str(inicio),str(fin)), 'worked':{c:{str(r.get('toast_guid')) for r in rows if (r.get('hours') or 0)>0} for c,rows in resultado.get('gusto_shift_snapshot',{}).items()}}
+        st.session_state["debug_run_period_v5"] = (str(inicio),str(fin))
+        st.session_state['mapping_work_index_v5'] = gusto_mapping_ui.work_index(resultado, (inicio, fin))
         st.session_state["huella"] = huella_de_entradas(inicio, fin, subidos)
         # La auditoría Gusto es auxiliar: un fallo no destruye una corrida CSV válida.
         if gusto_streamlit.configured():
+            st.session_state.setdefault("debug_errors_v5", {}).pop("run_audit",None)
             with st.spinner("Comparando tarifas y catálogo con Gusto…"):
                 try:
                     resultado["gusto_run_audit"] = gusto_streamlit.compare_run(resultado, locations)
-                except Exception:
+                except Exception as e:
+                    gusto_mapping_ui.record_error("run_audit", e)
                     resultado["gusto_run_audit"] = {}
+        if managed_mapping:
+            st.rerun()  # Refresh the review queue with the just-computed hours.
     except Exception as error:
+        gusto_mapping_ui.record_error("generate", error)
         st.session_state.pop("resultado", None)
         # Los RuntimeError de la herramienta ya dicen que paso y que hacer; de
         # cualquier otro error el texto no le sirve a quien corre la nomina.
@@ -1258,7 +1265,7 @@ if resultado and vigente:
     # una discrepancia Gusto no cambia el resultado matemático del motor.
     if resultado.get('mapping_v4'):
         info = resultado['mapping_v4']
-        st.caption('V4 · revisiones de mapeos: '+', '.join(f'{NOMBRE_EMPRESA.get(c,c)}: {r}' for c,r in info['revisions'].items()))
+        st.caption('Mapeos persistentes · revisiones: '+', '.join(f'{NOMBRE_EMPRESA.get(c,c)}: {r}' for c,r in info['revisions'].items()))
         if info['issues']:
             st.warning('Catálogo Gusto incompleto: estos registros no se incorporaron a la plantilla activa. Verifica bajas y horas retenidas.')
             st.dataframe(info['issues'], hide_index=True)
@@ -1518,3 +1525,8 @@ if resultado and vigente:
 if resultado and vigente and not con_problema:
     gusto_streamlit.render(resultado, inicio, fin, corrida_detenida(resultado),
                            periodo_abierto(fin), NOMBRE_EMPRESA)
+
+# One support download, also when a generation failed. Render into a slot above the upload step.
+if gusto_streamlit.configured():
+    with debug_slot.container():
+        gusto_mapping_ui.debug_panel(resultado, (inicio, fin), managed_mapping, stale=not vigente)

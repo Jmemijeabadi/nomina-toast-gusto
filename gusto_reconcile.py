@@ -165,6 +165,9 @@ def shift_rates(shifts, roster, template):
             if expected is not None:
                 status = 'OK' if expected == actual else 'Diferencia salarial'
         out.append({'Empleado Toast':s.get('employee'), 'Código':k[0], 'Fecha':s['date'],
+                    'GUID Toast':s.get('toast_guid'), 'GUID puesto Toast':s.get('job_guid'),
+                    'UUID empleado Gusto':r.get('employee_uuid') if r else None,
+                    'UUID puesto Gusto':r.get('job_uuid') if r else None,
                     'Puesto Toast':s.get('toast_title'), 'Puesto Gusto':s.get('gusto_title'),
                     'Horas del turno':s.get('hours'), 'Tarifa Toast':str(actual) if actual is not None else None,
                     'Tarifa Gusto':str(expected) if expected is not None else None,

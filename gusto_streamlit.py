@@ -216,7 +216,7 @@ def run_audit_panel(result, locations):
                 st.success('Las tarifas comparables coinciden en todos los turnos de esta instantánea.')
             visible = issues if only_issues else rates
             if visible:
-                st.dataframe(visible, hide_index=True, width='stretch')
+                st.dataframe([{k:v for k,v in r.items() if k not in ('GUID Toast','GUID puesto Toast','UUID empleado Gusto','UUID puesto Gusto')} for r in visible], hide_index=True, width='stretch')
             missing = info['missing']
             template_issues = [r for r in info['reports'] if r['Estado'] != 'OK']
             if missing or template_issues:

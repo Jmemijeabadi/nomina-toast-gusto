@@ -43,6 +43,36 @@ def suggestions(t, roster, legacy_code=''):
     return sorted(out, key=lambda x:(-x[0],x[1]))
 
 
+def employee_queue(data, worked=None, only_pending=True, include_archived=False):
+    """Rows by stable Toast GUID; include deleted/absent records only if worked.
+    None = no period data; an empty work index means known zero shifts.
+    """
+    present={text(t.get('guid')):t for t in data['people'] if t.get('guid')}
+    rows=[]
+    for r in data['effective']['status']:
+        guid=r['GUID Toast']; t=present.get(guid); m=data['effective']['employees'][guid]
+        hours=(worked or {}).get(guid,0)
+        archived=not t or bool(t.get('deleted'))
+        if archived and not hours and not include_archived: continue
+        needs=bool(m.get('pendiente')) or (bool(m.get('excluir')) and hours>0)
+        if only_pending and not needs: continue
+        rows.append({**r,'hours':hours if worked is not None else None,'needs_review':needs,'archived':archived})
+    return sorted(rows,key=lambda r:(not r['needs_review'],-(r['hours'] or 0),r['Toast'].casefold(),r['GUID Toast']))
+
+
+def preferred_candidate(candidates):
+    """Preselect only a unique strong candidate with independent evidence.
+    This is a UI hint, NEVER a saved decision or authorization.
+    """
+    if not candidates: return None
+    score,eid,why=candidates[0]
+    if score<100 or (len(candidates)>1 and score==candidates[1][0]): return None
+    evidence=set(why.split(', '))
+    if not evidence.intersection({'Nombre normalizado coincide','Nombre parcial'}): return None
+    if not evidence.intersection({'Correo coincide','Código del mapa','Código externo coincide'}): return None
+    return eid
+
+
 def empty(): return {'employees':{}, 'jobs':{}}
 
 
@@ -120,9 +150,11 @@ def effective(location, company_id, roster, toast_employees, toast_jobs, legacy_
             raise GustoError('GUID Toast compartido o asociado a otra sucursal: revisión obligatoria.')
         m={**old,'toast_location':short,'toast_name':toast_name(t) or old.get('toast_name',''),
            'gusto_employee_id':'','pendiente':True,'excluir':False}
-        d=state['employees'].get(guid); e=None; label='Pendiente'
+        d=state['employees'].get(guid); e=None; label='Sin vínculo previo'
+        if d and d['kind']=='employee_pending': label='Dejado pendiente por operador'
+        elif old.get('pendiente'): label='Mapa previo pendiente de confirmación'
         if d and d['kind']=='employee':
-            e=by_id.get(d['target']); label='Confirmado en PostgreSQL'
+            e=by_id.get(d['target']); label='Confirmado en PostgreSQL' if e else 'UUID guardado no figura en catálogo activo Gusto'
             # A changed payee must not inherit a joint-employer confirmation silently.
             if (e and (old.get('gusto_employee_id') or old.get('gusto_employee_id_propuesto')) != text(e.get('employee_code'))
                     and old.get('person_key') and (old.get('persona_confirmada') or person_keys[old['person_key']]>1)):
@@ -133,15 +165,24 @@ def effective(location, company_id, roster, toast_employees, toast_jobs, legacy_
             m['excluir']=True; m['pendiente']=False; label='Exclusión del mapa base'
         elif not d and not old.get('pendiente') and old.get('gusto_employee_id'):
             code=text(old['gusto_employee_id']); matches=by_code[code]
+            label='Código previo no figura en catálogo activo Gusto' if not matches else 'Código previo ambiguo en Gusto'
             if len(matches)==1:
                 candidate=matches[0]
-                if old_names[code]=={(norm(candidate.get('first_name')),norm(candidate.get('last_name')))} and (not t or not old.get('toast_name') or tokens(old['toast_name']) in (tokens(toast_name(t)),tokens(f"{text(t.get('chosenName'))} {text(t.get('lastName'))}"))):
+                toast_names=(tokens(toast_name(t)),tokens(f"{text(t.get('chosenName'))} {text(t.get('lastName'))}"))
+                old_toast=tokens(old.get('toast_name',''))
+                matches_toast=bool(t) and ((bool(old_toast) and old_toast in toast_names)
+                    or (not old_toast and tokens(name(candidate)) in toast_names))
+                template_match=old_names[code]=={(norm(candidate.get('first_name')),norm(candidate.get('last_name')))}
+                if template_match and matches_toast:
                     e=candidate; label='Mapa previo revalidado por código y plantilla'
+                elif not t: label='Registro previo no figura en catálogo Toast'
+                elif not matches_toast: label='Nombre Toast cambió desde el mapa previo'
+                else: label='Nombre Gusto no coincide con plantilla previa'
         if e and active(e) and text(e.get('employee_code')) in payable:
             m.update(gusto_employee_id=text(e['employee_code']),gusto_name=name(e),pendiente=False)
-            if d and d['kind']=='employee': verified.add(guid)
-        elif e or (d and d['kind']=='employee'):
-            label='Destino no activo o plantilla no verificable'
+            if (d and d['kind']=='employee') or label=='Mapa previo revalidado por código y plantilla': verified.add(guid)
+        elif e:
+            label='Destino no activo' if not active(e) else 'Destino Gusto con código o puestos no verificables'
         m['nota']=d['reason'] if d else old.get('nota','')
         overrides[guid]=m
         status.append({'GUID Toast':guid,'Toast':m['toast_name'],'Código':m['gusto_employee_id'],'Estado':label})
@@ -162,7 +203,9 @@ def effective(location, company_id, roster, toast_employees, toast_jobs, legacy_
         candidates=destinations[title(dest)] if dest else set()
         if src and names[src]==1 and len(candidates)==1:
             jobs[(short,src)]=next(iter(candidates))
-        job_status.append({'Puesto Toast':text(j.get('title')),'GUID':guid,'Destino':jobs.get((short,src),''),'Estado':'OK' if (short,src) in jobs else 'Pendiente'})
+        label=('OK' if (short,src) in jobs else 'Título Toast vacío o duplicado' if not src or names[src]!=1
+               else 'Sin equivalencia confirmada' if not dest else 'Destino Gusto ausente o ambiguo')
+        job_status.append({'Puesto Toast':text(j.get('title')),'GUID':guid,'Destino':jobs.get((short,src),''),'Estado':label})
     linked={m['gusto_employee_id'] for m in overrides.values() if m['gusto_employee_id']}
     unlinked=[{'Empleado Gusto':name(e),'Código':text(e.get('employee_code')),'Estado':'Sin vínculo validado'} for e in by_id.values() if active(e) and text(e.get('employee_code')) not in linked]
     return {'employees':overrides,'jobs':jobs,'template':rows,'status':status,'job_status':job_status,'issues':issues,'verified':verified,'unlinked':unlinked}
