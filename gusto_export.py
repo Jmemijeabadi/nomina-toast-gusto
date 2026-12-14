@@ -454,6 +454,24 @@ def load_job_map(path: str = "") -> dict:
     return mapping
 
 
+def confirmed_job_map(path: str = "") -> dict:
+    """Mapa estricto sólo para auditoría Gusto; no cambia el motor existente."""
+    path = path or toast_payroll.data_path("job_map.csv")
+    if not os.path.exists(path):
+        return {}
+    mapping, ambiguous = {}, set()
+    with open(path, newline="", encoding="utf-8-sig") as handle:
+        for row in csv.DictReader(handle):
+            key = ((row.get("toast_location") or "").strip(), norm(row.get("toast_job")))
+            dest = (row.get("gusto_title") or "").strip()
+            action = (row.get("accion") or "").strip().upper()
+            if key in mapping or action in ("CONFIRMAR", "EXCLUIR") or not dest:
+                ambiguous.add(key)
+            else:
+                mapping[key] = dest
+    return {k:v for k,v in mapping.items() if k not in ambiguous}
+
+
 def blank_or(value: float, decimals: int = 2) -> str:
     """Vacio cuando no hay nada que afirmar. Nunca '0.0'."""
     return f"{value:.{decimals}f}" if value else ""
@@ -1366,6 +1384,10 @@ def build(client: ToastClient, start: date, end_inclusive: date,
     sin_procesar = [l for l in todas_las_locations if l["guid"] not in procesadas]
     employee_map = load_employee_map()
     job_map = load_job_map()
+    try:
+        strict_jobs = confirmed_job_map()
+    except (OSError, csv.Error, UnicodeError):
+        strict_jobs = {}  # no validar puestos si la auditoría no pudo leer el mapa
 
     # Tres niveles, no dos. La regla: si se puede nombrar que esta mal y cuanto,
     # es para REVISAR y decide quien opera. Solo para el programa cuando detecta
@@ -3247,7 +3269,31 @@ def build(client: ToastClient, start: date, end_inclusive: date,
             if a["tipo"] == "explicacion_incompleta"},
     }
 
+    # Auditoría de salarios: copia mínima de los turnos ya leídos (sin otra llamada
+    # a Toast). No cambia cálculos, reglas, archivos CSV ni el diagnóstico.
+    gusto_shift_snapshot = defaultdict(list)
+    for row in audited:
+        day = ca_overtime.parse_business_date(row["business_date"])
+        if not start <= day <= end_inclusive or not row.get("company"):
+            continue
+        employee = employees.get(row["employee_guid"], {})
+        location, toast_job = jobs.get(row.get("job_guid"), (row["location"], ""))
+        gusto_shift_snapshot[row["company"]].append({
+            "date": day.isoformat(), "employee": employee.get("display", "Sin registro Toast"),
+            "code": employee.get("gusto_employee_id", ""),
+            "toast_title": toast_job,
+            "gusto_title": (strict_jobs.get((location, norm(toast_job)), "")
+                            if location == row["location"] and strict_jobs.get((location, norm(toast_job))) == job_map.get((location, norm(toast_job))) else ""),
+            "rate": row.get("hourly_wage"), "hours": row.get("payable_hours"),
+            "first_name": employee.get("first_name_legal", ""), "last_name": employee.get("last_name", ""),
+            "excluded": bool(employee.get("excluir")),
+            "pending": (bool(employee.get("pendiente", True)) or
+                        (employee_map.get(row["employee_guid"]) or {}).get("toast_location") != row["location"]),
+            "open": bool(row.get("is_open_shift")),
+        })
+
     return {"by_company": output, "problems": sorted(set(problems)),
+            "gusto_shift_snapshot": dict(gusto_shift_snapshot),
 
             "revisar": sorted(set(revisar)),
             "hours_reported": round(hours_reported, 2),

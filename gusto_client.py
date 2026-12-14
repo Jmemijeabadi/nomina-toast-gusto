@@ -183,8 +183,10 @@ class GustoClient:
             raise GustoError('Empleados duplicados en la respuesta.')
         # No conservar SSN, DOB, datos bancarios, retenciones u otros campos ajenos.
         return [{**{k:e.get(k) for k in ('uuid','company_uuid','employee_code','first_name','last_name','terminated','onboarding_status')},
-                 'jobs': [{k:j.get(k) for k in ('uuid','title','rate','payment_unit','primary','current_compensation_uuid')}
-                          for j in e.get('jobs', [])]} for e in data['employees']]
+                 'jobs': [{**{k:j.get(k) for k in ('uuid','title','rate','payment_unit','primary','current_compensation_uuid')},
+                           'compensations': [{k:c.get(k) for k in ('uuid','effective_date','rate','payment_unit')}
+                                             for c in (j.get('compensations') or [])]}
+                          for j in (e.get('jobs') or [])]} for e in data['employees']]
 
     def jobs(self, employee_uuid):
         data = self._run('api', 'request', 'GET', f'/v1/employees/{uuid(employee_uuid)}/jobs', company=False)

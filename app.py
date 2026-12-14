@@ -913,12 +913,23 @@ gusto_streamlit.calendar_panel()
 
 st.subheader("1. Elige el periodo")
 
-opciones = periodos_recientes()
-etiquetas = [f"{fecha_corta(i)} al {fecha_corta(f, True)}   ·   "
-             f"cheque {fecha_corta(c)}" for i, f, c in opciones]
-elegido = st.selectbox("Periodo de nomina (sabado a viernes)", range(len(opciones)),
-                       format_func=lambda i: etiquetas[i])
-inicio, fin, cheque = opciones[elegido]
+locales = periodos_recientes()
+oficiales = gusto_streamlit.official_options(lambda fin: not periodo_abierto(fin))
+fuente_gusto = "Gusto (periodos cerrados comunes)"
+fuente_local = "Calendario local (respaldo)"
+if oficiales or st.session_state.get("gusto_period_source") == fuente_gusto:
+    fuente = st.radio("Fuente del calendario", [fuente_gusto, fuente_local], horizontal=True, key="gusto_period_source")
+    if fuente == fuente_gusto and not oficiales:
+        st.warning("El calendario oficial ya no está disponible o requiere actualización. Consulta Gusto nuevamente o elige explícitamente el respaldo local.")
+        st.stop()
+    opciones = oficiales if fuente == fuente_gusto else locales
+else:
+    opciones = locales
+    if gusto_streamlit.configured():
+        st.caption("Calendario local: consulta ambas empresas arriba para habilitar periodos oficiales cerrados. Si no coinciden, conserva respaldo local y revisa Gusto.")
+inicio, fin, cheque = st.selectbox("Periodo de nomina (sabado a viernes)", opciones,
+                       format_func=lambda p: f"{fecha_corta(p[0])} al {fecha_corta(p[1], True)} · cheque {fecha_corta(p[2])}",
+                       key="payroll_period_v3")
 
 columnas = st.columns(3)
 columnas[0].metric("Arranca", fecha_corta(inicio, True))
@@ -940,6 +951,8 @@ if periodo_abierto(fin):
 # st.columns(2) con zip truncaba la lista, asi que con tres locations una real
 # se quedaba sin casilla. Paso al aparecer Tacos El Franc - Fresno.
 con_empresa = [l for l in locations if l["configured"]]
+
+gusto_streamlit.catalog_panel(get_client(), locations)
 
 st.subheader("2. Sube los reportes de tips")
 st.caption("En Toast Web: **Reports → Labor → Tip management**, vista **By Day**, "
@@ -1062,6 +1075,13 @@ if st.button("Generar", type="primary", disabled=not subidos or bool(con_problem
         st.session_state["periodo_csv"] = escritos["marca"]
         st.session_state["resultado"] = resultado
         st.session_state["huella"] = huella_de_entradas(inicio, fin, subidos)
+        # La auditoría Gusto es auxiliar: un fallo no destruye una corrida CSV válida.
+        if gusto_streamlit.configured():
+            with st.spinner("Comparando tarifas y catálogo con Gusto…"):
+                try:
+                    resultado["gusto_run_audit"] = gusto_streamlit.compare_run(resultado, locations)
+                except Exception:
+                    resultado["gusto_run_audit"] = {}
     except Exception as error:
         st.session_state.pop("resultado", None)
         # Los RuntimeError de la herramienta ya dicen que paso y que hacer; de
@@ -1208,6 +1228,10 @@ if resultado and vigente:
         st.info(f"Esta corrida es solo de **{', '.join(hechas) or '—'}**. "
                 f"**{', '.join(sin_procesar)}** no se genero porque no se subio su "
                 f"reporte de tips.")
+
+    # Verificación auxiliar, antes de descargar. El CSV sigue siendo respaldo;
+    # una discrepancia Gusto no cambia el resultado matemático del motor.
+    gusto_streamlit.run_audit_panel(resultado, locations)
 
     # ── 2. descargas ──
     if not bloqueado and filas_por_empresa:
