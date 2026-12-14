@@ -154,7 +154,7 @@ def shift_rates(shifts, roster, template):
         expected = None
         if not r or not k[1] or s.get('excluded') or s.get('pending'):
             status = 'Identidad o puesto sin verificar'
-        elif title(name(s)) != title(name(r)):
+        elif not s.get('identity_verified') and title(name(s)) != title(name(r)):
             status = 'Nombre Toast y plantilla distinto: revisar identidad'
         elif s.get('open'):
             status = 'Turno abierto: revisar'

@@ -36,6 +36,7 @@ import streamlit as st
 
 import gusto_export
 import gusto_streamlit
+import gusto_mapping_ui
 import toast_payroll
 from toast_payroll import (ToastClient, previous_closed_pay_period,
                            resolve_locations)
@@ -953,6 +954,7 @@ if periodo_abierto(fin):
 con_empresa = [l for l in locations if l["configured"]]
 
 gusto_streamlit.catalog_panel(get_client(), locations)
+managed_mapping = gusto_mapping_ui.panel(get_client(), locations, (inicio, fin))
 
 st.subheader("2. Sube los reportes de tips")
 st.caption("En Toast Web: **Reports → Labor → Tip management**, vista **By Day**, "
@@ -1060,9 +1062,21 @@ if st.button("Generar", type="primary", disabled=not subidos or bool(con_problem
     try:
         reportes = {company: gusto_export.load_tip_report(archivo)
                     for company, archivo in subidos.items()}
+        snapshot = None
+        if managed_mapping:
+            with st.spinner("Validando mapeos persistentes y plantillas actuales…"):
+                snapshot = gusto_mapping_ui.snapshot(get_client(), locations)
         with st.spinner("Leyendo Toast y calculando…"):
             resultado = gusto_export.build(get_client(), inicio, fin, reportes,
-                                           companias=set(subidos))
+                                           companias=set(subidos), mapping_snapshot=snapshot)
+        if snapshot is not None:
+            if gusto_mapping_ui.current_revisions(locations) != snapshot['revisions']:
+                raise RuntimeError("Los mapeos cambiaron mientras se calculaba: genera de nuevo")
+            resultado['mapping_v4'] = {k:snapshot[k] for k in ('revisions','templates','issues','cross','identity')}
+            resultado['mapping_v4']['period'] = (str(inicio),str(fin))
+            # An exclusion with actual work must never look like a safe payroll.
+            if resultado.get('excluidos_con_horas'):
+                resultado['problems'].append('V4: hay registros excluidos con horas trabajadas. Revisa y regenera.')
         # Los archivos de la corrida se escriben a un temporal para que los
         # tests de la barra lateral revisen de verdad lo que se genero. Los
         # escribe la MISMA funcion que usa la linea de comandos. Antes la
@@ -1074,6 +1088,7 @@ if st.button("Generar", type="primary", disabled=not subidos or bool(con_problem
         st.session_state["dir_csv"] = destino
         st.session_state["periodo_csv"] = escritos["marca"]
         st.session_state["resultado"] = resultado
+        st.session_state['mapping_work_index_v4'] = {'period':(str(inicio),str(fin)), 'worked':{c:{str(r.get('toast_guid')) for r in rows if (r.get('hours') or 0)>0} for c,rows in resultado.get('gusto_shift_snapshot',{}).items()}}
         st.session_state["huella"] = huella_de_entradas(inicio, fin, subidos)
         # La auditoría Gusto es auxiliar: un fallo no destruye una corrida CSV válida.
         if gusto_streamlit.configured():
@@ -1105,6 +1120,16 @@ motivo = (motivo_para_volver_a_generar(
               huella_de_entradas(inicio, fin, subidos),
               gusto_export.VERSION_DEL_RESULTADO)
           if resultado else "")
+if resultado and not motivo:
+    if bool(resultado.get('mapping_v4')) != managed_mapping:
+        motivo = 'Cambiaste la fuente de mapeos. Genera de nuevo.'
+    elif managed_mapping:
+        try:
+            if (gusto_streamlit.connection_identity() != resultado['mapping_v4'].get('identity')
+                    or gusto_mapping_ui.current_revisions(locations) != resultado['mapping_v4']['revisions']):
+                motivo = 'Cambió una revisión persistente. Genera de nuevo.'
+        except Exception:
+            motivo = 'No se pudo verificar la revisión de Neon. No descargues una corrida anterior.'
 vigente = not motivo
 if resultado and motivo:
     st.info(motivo)
@@ -1231,6 +1256,15 @@ if resultado and vigente:
 
     # Verificación auxiliar, antes de descargar. El CSV sigue siendo respaldo;
     # una discrepancia Gusto no cambia el resultado matemático del motor.
+    if resultado.get('mapping_v4'):
+        info = resultado['mapping_v4']
+        st.caption('V4 · revisiones de mapeos: '+', '.join(f'{NOMBRE_EMPRESA.get(c,c)}: {r}' for c,r in info['revisions'].items()))
+        if info['issues']:
+            st.warning('Catálogo Gusto incompleto: estos registros no se incorporaron a la plantilla activa. Verifica bajas y horas retenidas.')
+            st.dataframe(info['issues'], hide_index=True)
+        if info['cross']:
+            st.warning('Posibles identidades en ambas LLCs; verifica el criterio de joint employers y las confirmaciones del mapa base antes de pagar. No se fusionaron automáticamente.')
+            st.dataframe([{'Posible vínculo': ' / '.join(x)} for x in info['cross']], hide_index=True)
     gusto_streamlit.run_audit_panel(resultado, locations)
 
     # ── 2. descargas ──

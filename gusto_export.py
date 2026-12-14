@@ -1358,7 +1358,7 @@ def _veredicto_del_cuadre(salida: dict, periodo: str, con_registro: bool,
 
 
 def build(client: ToastClient, start: date, end_inclusive: date,
-          tip_reports: dict, companias: set | None = None) -> dict:
+          tip_reports: dict, companias: set | None = None, mapping_snapshot: dict | None = None) -> dict:
     """Arma las filas del CSV de Gusto por empresa.
 
     `companias`: si se da, solo se procesan esas empresas — normalmente las que
@@ -1382,12 +1382,21 @@ def build(client: ToastClient, start: date, end_inclusive: date,
                  if companias is None or not l["configured"] or l["company"] in companias]
     procesadas = {l["guid"] for l in locations}
     sin_procesar = [l for l in todas_las_locations if l["guid"] not in procesadas]
-    employee_map = load_employee_map()
-    job_map = load_job_map()
-    try:
-        strict_jobs = confirmed_job_map()
-    except (OSError, csv.Error, UnicodeError):
-        strict_jobs = {}  # no validar puestos si la auditoría no pudo leer el mapa
+    if mapping_snapshot is not None:
+        employee_map = mapping_snapshot['employees']
+        job_map = strict_jobs = mapping_snapshot['jobs']
+    else:
+        employee_map = load_employee_map()
+        job_map = load_job_map()
+        try:
+            strict_jobs = confirmed_job_map()
+        except (OSError, csv.Error, UnicodeError):
+            strict_jobs = {}  # no validar puestos si la auditoría no pudo leer el mapa
+
+    def template_for(location):
+        if mapping_snapshot is not None:
+            return mapping_snapshot['templates'][location['company']]
+        return load_template(location['template'])
 
     # Tres niveles, no dos. La regla: si se puede nombrar que esta mal y cuanto,
     # es para REVISAR y decide quien opera. Solo para el programa cuando detecta
@@ -1528,10 +1537,15 @@ def build(client: ToastClient, start: date, end_inclusive: date,
         if not location["configured"]:
             continue
         for job in client.get_jobs(location["guid"]):
-            jobs[job["guid"]] = (location["short"], job.get("title") or "")
+            job_key = (location["short"], job["guid"]) if mapping_snapshot is not None else job["guid"]
+            if mapping_snapshot is not None and job_key in jobs:
+                raise RuntimeError("GUID de puesto Toast repetido dentro de una sucursal. Revisa y regenera.")
+            jobs[job_key] = (location["short"], job.get("title") or "")
         for employee in client.get_employees(location["guid"]):
             guid = employee.get("guid")
             override = employee_map.get(guid) or {}
+            if mapping_snapshot is not None and (guid in employees or (override and override.get("toast_location") != location["short"])):
+                raise RuntimeError("GUID de empleado Toast ambiguo entre sucursales. Revisa y regenera.")
             employees[guid] = {
                 "gusto_employee_id": override.get("gusto_employee_id", ""),
                 "person_key": override.get("person_key", ""),
@@ -1600,7 +1614,7 @@ def build(client: ToastClient, start: date, end_inclusive: date,
     for location in locations:
         if not location["configured"]:
             continue
-        for template_row in load_template(location["template"]):
+        for template_row in template_for(location):
             key = (location["company"], template_row["gusto_employee_id"])
             primary_titles.setdefault(key, []).append(
                 template_row["title"].replace(" (Primary)", "").strip())
@@ -1623,14 +1637,14 @@ def build(client: ToastClient, start: date, end_inclusive: date,
         identity = person_of(row["employee_guid"])
         pago = (employee.get("gusto_employee_id")
                 or f"SIN-MAPEO::{row['employee_guid']}")
-        location, toast_job = jobs.get(row["job_guid"], (row["location"], ""))
+        location, toast_job = jobs.get((row["location"], row["job_guid"]) if mapping_snapshot is not None else row["job_guid"], (row["location"], ""))
         gusto_title = job_map.get((location, norm(toast_job)), "")
         if not gusto_title and not toast_job:
             # Turno sin jobReference: la persona ficho sin elegir job. Si en
             # Gusto tiene UN solo job, sus horas no tienen otro destino posible,
             # asi que van ahi. Si tiene varios, no se adivina.
             titles = primary_titles.get((row["company"], pago), [])
-            if len(titles) == 1:
+            if len(titles) == 1 and mapping_snapshot is None:
                 gusto_title = titles[0]
                 no_job_ref[(location, pago)] = employee.get("display", "?")
             else:
@@ -1654,7 +1668,7 @@ def build(client: ToastClient, start: date, end_inclusive: date,
             # Job sin mapeo: mismo criterio que arriba. Si en Gusto tiene un
             # solo job, sus horas no tienen otro destino posible.
             titles = primary_titles.get((row["company"], pago), [])
-            if len(titles) == 1:
+            if len(titles) == 1 and mapping_snapshot is None:
                 gusto_title = titles[0]
                 unmapped_routed[(location, toast_job, pago)] = (
                     employee.get("display", "?"), titles[0])
@@ -2018,6 +2032,7 @@ def build(client: ToastClient, start: date, end_inclusive: date,
 
         # norm("nombre apellido") -> guid, con firstName y chosenName
         by_name = {}
+        name_guids = defaultdict(set)
         for prefer_active in (True, False):
             for guid, employee in employees.items():
                 if employee.get("location_guid") != location["guid"]:
@@ -2028,7 +2043,9 @@ def build(client: ToastClient, start: date, end_inclusive: date,
                 for first in (employee.get("first_name_legal"),
                               employee.get("chosen_name_only")):
                     if first:
-                        by_name.setdefault(norm(f"{first} {last}"), guid)
+                        normalized_name = norm(f"{first} {last}")
+                        by_name.setdefault(normalized_name, guid)
+                        name_guids[normalized_name].add(guid)
 
         for raw in rows_raw:
             total = raw["cash"] + raw["non_cash"] + raw["gratuity"]
@@ -2043,6 +2060,8 @@ def build(client: ToastClient, start: date, end_inclusive: date,
                         tips_no_persona.get(raw["employee"].strip(), 0.0) + total)
                 continue
             guid = by_name.get(norm(raw["employee"]))
+            if mapping_snapshot is not None and len(name_guids[norm(raw["employee"])]) != 1:
+                guid = None
             if not guid:
                 if total > 0.005:
                     tips_unresolved.append((location["short"], raw["employee"],
@@ -2061,7 +2080,7 @@ def build(client: ToastClient, start: date, end_inclusive: date,
             titles = primary_titles.get((company, identity), [])
             title = job_map.get((location["short"], norm(raw["job"])), "")
             if title not in titles:
-                title = titles[0] if len(titles) == 1 else ""
+                title = titles[0] if len(titles) == 1 and mapping_snapshot is None else ""
             if not title:
                 if total > 0.005:
                     tips_unresolved.append((location["short"], raw["employee"],
@@ -2150,7 +2169,7 @@ def build(client: ToastClient, start: date, end_inclusive: date,
         if not location["configured"]:
             continue
         company = location["company"]
-        template = load_template(location["template"])
+        template = template_for(location)
         if not template:
             avisar("accion", "falta_template",
                 f"Falta el template de Gusto {location['template']}, asi que no "
@@ -3277,9 +3296,10 @@ def build(client: ToastClient, start: date, end_inclusive: date,
         if not start <= day <= end_inclusive or not row.get("company"):
             continue
         employee = employees.get(row["employee_guid"], {})
-        location, toast_job = jobs.get(row.get("job_guid"), (row["location"], ""))
+        location, toast_job = jobs.get((row["location"], row.get("job_guid")) if mapping_snapshot is not None else row.get("job_guid"), (row["location"], ""))
         gusto_shift_snapshot[row["company"]].append({
             "date": day.isoformat(), "employee": employee.get("display", "Sin registro Toast"),
+            "toast_guid": row.get("employee_guid"), "job_guid": row.get("job_guid"),
             "code": employee.get("gusto_employee_id", ""),
             "toast_title": toast_job,
             "gusto_title": (strict_jobs.get((location, norm(toast_job)), "")
@@ -3290,6 +3310,7 @@ def build(client: ToastClient, start: date, end_inclusive: date,
             "pending": (bool(employee.get("pendiente", True)) or
                         (employee_map.get(row["employee_guid"]) or {}).get("toast_location") != row["location"]),
             "open": bool(row.get("is_open_shift")),
+            "identity_verified": bool(mapping_snapshot is not None and row["employee_guid"] in mapping_snapshot["verified"]),
         })
 
     return {"by_company": output, "problems": sorted(set(problems)),

@@ -171,7 +171,7 @@ class GustoClient:
             raise GustoError('Formato inesperado de nómina.')
         return data
 
-    def employees(self):
+    def employees(self, *, include_identity_hints=False):
         data = self._run('employee', 'list', '--all')
         if not isinstance(data, dict) or not isinstance(data.get('employees'), list):
             raise GustoError('Formato inesperado del listado de empleados.')
@@ -182,7 +182,7 @@ class GustoClient:
         if len({uuid(e.get('uuid')) for e in data['employees']}) != len(data['employees']):
             raise GustoError('Empleados duplicados en la respuesta.')
         # No conservar SSN, DOB, datos bancarios, retenciones u otros campos ajenos.
-        return [{**{k:e.get(k) for k in ('uuid','company_uuid','employee_code','first_name','last_name','terminated','onboarding_status')},
+        return [{**{k:e.get(k) for k in ('uuid','company_uuid','employee_code','first_name','last_name','terminated','onboarding_status','preferred_first_name') + (('email','work_email') if include_identity_hints else ())},
                  'jobs': [{**{k:j.get(k) for k in ('uuid','title','rate','payment_unit','primary','current_compensation_uuid')},
                            'compensations': [{k:c.get(k) for k in ('uuid','effective_date','rate','payment_unit')}
                                              for c in (j.get('compensations') or [])]}

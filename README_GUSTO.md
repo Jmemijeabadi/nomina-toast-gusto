@@ -95,3 +95,41 @@ Referencias: https://github.com/Gusto/gusto-cli/blob/v0.5.0/README.md ; https://
 5. Revisa las discrepancias y corrige mapas/plantillas mediante el proceso de confirmación ya existente, antes de pagar. El cálculo original de horas, overtime, primas y tips no cambia; las discrepancias no bloquean por sí solas la descarga del CSV de respaldo. No se sustituyen tarifas de Toast usadas por el motor. La conciliación no implica autorización de pago ni modifica Gusto. Producción sigue sólo lectura.
 
 **Aceptación:** verifica los conteos reales, prueba el calendario y el catálogo, genera una corrida cerrada con los mismos archivos de antes y comprueba que la conciliación se muestre antes de descargar. Un salario distinto debe quedar marcado y una tarifa histórica no verificable debe quedar pendiente. No comparar los CSV de distinta lectura de Toast como si fueran una regresión del motor. Confirma que ambas sesiones sigan operativas después de un reinicio y de la expiración normal. La UI no se ejecutó en Community Cloud en el entorno de pruebas. Las pruebas nuevas son sintéticas; no se utilizaron datos reales para ellas.
+
+## 9. Actualización V4 — administrador persistente de mapeos
+
+**No hay que reautorizar Gusto, importar tokens ni cambiar Secrets.** Se conserva el mismo PostgreSQL directo con TLS verificado, la tabla OAuth y la clave Fernet existente. El ZIP es el proyecto completo, basado en V3. Antes de copiarlo al repositorio privado, conserva cualquier cambio local reciente, especialmente los mapas y plantillas de nómina; revisa el diff y no copies secretos ni archivos de credenciales.
+
+### Migración única en Neon
+
+Abre el SQL Editor de la misma base de datos utilizada por Streamlit y ejecuta íntegramente `gusto_mapping_schema.sql`. Crea dos tablas de manera idempotente, sin cambiar `public.gusto_oauth_sessions`:
+
+- `public.payroll_mapping_state`: estado cifrado por ambiente, empresa Gusto y sucursal Toast, con revisión monotónica.
+- `public.payroll_mapping_audit`: eventos cifrados de las modificaciones, con revisión, fecha, decisión, motivo, estado previo y operador declarado. El nombre del operador no constituye identidad autenticada individual: se mantiene el candado existente de la aplicación. El historial es de sólo anexado desde la aplicación; el administrador de DB puede modificarlo. No se guarda correo ni teléfono en las nuevas tablas.
+
+No borres la tabla OAuth, no rotes la clave Fernet y no vuelvas a utilizar los perfiles locales de CLI. El rol configurado debe poder SELECT, INSERT y UPDATE sobre la tabla de estado, y SELECT e INSERT sobre la tabla de auditoría. No se habilitan escrituras en Gusto en producción. Si el esquema no existe o la DB falla, la aplicación informa el error; no vuelve al CSV automáticamente dentro del modo V4.
+
+Verifica las tablas sin revelar contenido cifrado:
+
+```sql
+SELECT to_regclass('public.payroll_mapping_state') IS NOT NULL AS estado,
+       to_regclass('public.payroll_mapping_audit') IS NOT NULL AS historial;
+```
+
+### Uso
+
+1. Despliega el ZIP completo con GitHub Desktop (Fetch/Pull, Repository > Show in Explorer, copia el contenido del directorio del ZIP, revisa los cambios, Commit, Push). Mantén `.git` y archivos ajenos a esta entrega. No cambies Secrets.
+2. Consulta Gusto como en V3. Abre **V4 — Administrador de mapeos persistentes**, selecciona la empresa y pulsa **Actualizar catálogo y mapeos**. Revisa activos sin vínculo, incidencias, puestos y la plantilla dinámica. Los mapeos se aíslan por empresa y sucursal. Las sugerencias consideran código confirmado/propuesto, correo utilizable, código externo, nombre legal, preferido y coincidencia parcial normalizada. La puntuación ordena candidatos, no es probabilidad ni autoriza un mapeo.
+3. En Empleados, elige un registro Toast y un empleado de Gusto de forma explícita, indica operador y motivo, marca la revisión y guarda. Puedes dejar pendiente o excluir una cuenta no personal. En Puestos, elige el job Toast y el título de destino; las coincidencias exactas se priorizan, no se aceptan solas. No se crean puestos o empleados en Gusto. Cada guardado incrementa la revisión y se registra en el historial cifrado. Si dos operadores editan simultáneamente, el segundo debe actualizar y volver a revisar. Refresca el catálogo tras guardar. La vista caduca a los 15 minutos. Si hay una corrida del mismo periodo en esta sesión, puedes filtrar los empleados con horas de esa última corrida (no son horas en vivo y el filtro no prueba que alguien no tenga tips).
+4. Los mapas originales siguen sirviendo de arranque: un vínculo anterior sólo se usa si no estaba pendiente y el código, la identidad de plantilla anterior y el catálogo actual son coherentes. No se escriben los CSV originales ni se insertan automáticamente todas sus filas en Neon. Las nuevas decisiones tienen prioridad. La plantilla se construye desde los empleados activos de Gusto, con código y título exactos y primario/ secundario. Un catálogo ambiguo o incompleto no genera filas de pago; queda como incidencia. El motor sigue necesitando el mapa base para las confirmaciones `person_key` / `persona_confirmada` y reglas entre LLCs. No se infiere joint employment por correo ni nombre; un cambio que afecte un vínculo previo entre LLCs requiere revisión del mapa base. Las bajas con horas o tips pendientes requieren manejo separado, no se reconstruye el catálogo histórico. No se sustituyen salarios de Toast por tarifas actuales de Gusto.
+5. Selecciona **PostgreSQL + catálogo activo de Gusto (V4)** en Fuente de mapeos para generar nómina. Se mantiene **CSV locales (respaldo anterior)** como opción predeterminada deliberadamente hasta validar V4. La corrida V4 toma una nueva instantánea del catálogo y revisiones, usa los mapas efectivos y genera la plantilla actual por empresa. No asigna por descarte el único puesto que tenga un empleado si el puesto de Toast falta o es ambiguo. Conserva las columnas especiales, distribución de horas, reglas de overtime, primas y tips del motor. En Bonita se conserva el tratamiento manual de tips. La nómina no se envía a Gusto; exportación CSV. Revisa los retenidos y las diferencias antes de pagar. No se descarta una exclusión con horas trabajadas: la UI bloquea descarga en ese caso. Si la revisión cambia después de generar, la corrida deja de ser válida y debes generar de nuevo. No reemplaza el juicio del operador sobre los importes retenidos o las reglas salariales.
+6. Valida una corrida cerrada de cada empresa con los mismos reportes de tips, revisa identidad, tarifas, horas, compensaciones, primas, cuentas pendientes y cuadre. Descarga la plantilla dinámica para comparar el formato con una exportación oficial de Gusto; aún no se ha verificado una importación real de ese archivo. Comprueba que los cambios persistan al recargar y reiniciar Streamlit después de terminar las consultas, y que el historial muestre la decisión. Si existe una emergencia operativa, elige explícitamente el modo CSV anterior y revisa qué decisiones persistentes quedan fuera.
+
+### Pruebas y limitaciones
+
+```sh
+python -m unittest -v test_gusto_mapping test_gusto_reconcile test_gusto_integration test_gusto_vault
+python test_payroll.py
+```
+
+Pruebas nuevas V4 sintéticas: sugerencias no vinculantes, vinculación por UUID, exclusiones y pendientes, duplicados, empresa equivocada, primario y secundario, plantillas sin mapeo, revisión transaccional simulada, cifrado, aislamiento de estado, alteración del ciphertext y ejecución del motor real contra Toast falso. El entorno de desarrollo no tiene PostgreSQL/psycopg ni Streamlit instalados; el adaptador SQL de prueba simula transacciones, no sustituye la ejecución real contra Neon. La UI V4, la concurrencia real de PostgreSQL, importación real en Gusto y la renovación de OAuth en producción siguen pendientes de aceptación. Los 12 skips de la suite original se conservan; no se hicieron escrituras reales en Gusto, Neon o GitHub. Los archivos de configuración originales pueden contener PII: conserva repositorio y app privados, restringe accesos y no compartas reportes con datos de empleados. Antes de habilitar envíos de nómina, validar en Sandbox todos los conceptos y tarifas históricas.

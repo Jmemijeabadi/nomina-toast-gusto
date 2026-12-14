@@ -166,7 +166,8 @@ def compare_run(result, locations):
             continue
         try:
             employees = client(company).employees()
-            template = gusto_export.load_template(location['template'])
+            dynamic = result.get('mapping_v4', {}).get('templates', {})
+            template = dynamic.get(company) if company in dynamic else gusto_export.load_template(location['template'])
             reports, missing = reconcile.catalog(template, employees)
             shifts = result.get('gusto_shift_snapshot', {}).get(company, [])
             salary = reconcile.shift_rates(shifts, employees, template)

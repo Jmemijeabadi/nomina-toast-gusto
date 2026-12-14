@@ -1,0 +1,225 @@
+"""V4: explicit, company-scoped mapping decisions and dynamic active roster.
+No writes to Gusto. No fuzzy suggestion is ever used as a payment mapping.
+"""
+from collections import Counter, defaultdict
+from copy import deepcopy
+import json
+import re
+from gusto_client import GustoError, uuid
+from gusto_export import norm, GUSTO_COLUMNS
+from gusto_sync import title
+from toast_payroll import is_usable_email
+
+
+def text(v): return str(v or '').strip()
+def name(e): return ' '.join(filter(None, (text(e.get('first_name')), text(e.get('last_name')))))
+def toast_name(t): return ' '.join(filter(None, (text(t.get('firstName')), text(t.get('lastName')))))
+def tokens(s): return set(re.findall(r"[^\W_]+", norm(s), flags=re.UNICODE))
+def active(e): return e.get('terminated') is False and e.get('onboarding_status') in ('onboarding_completed','completed')
+
+
+def suggestions(t, roster, legacy_code=''):
+    """Rank for display only; never return a decision or persist email."""
+    out = []
+    n = tokens(toast_name(t))
+    preferred = tokens(f"{text(t.get('chosenName'))} {text(t.get('lastName'))}") if t.get('chosenName') else set()
+    mail = text(t.get('email')).casefold()
+    for e in roster:
+        if not active(e): continue
+        reasons, score = [], 0
+        code = text(e.get('employee_code'))
+        if legacy_code and code == legacy_code: reasons.append('Código del mapa'); score += 100
+        if mail and is_usable_email(mail) and mail in {text(e.get('email')).casefold(),text(e.get('work_email')).casefold()}:
+            reasons.append('Correo coincide'); score += 80
+        if code and code == text(t.get('externalEmployeeId')): reasons.append('Código externo coincide'); score += 60
+        names = [tokens(name(e))]
+        if e.get('preferred_first_name'):
+            names.append(tokens(f"{e['preferred_first_name']} {text(e.get('last_name'))}"))
+        if any(x and y and x == y for x in (n, preferred) for y in names):
+            reasons.append('Nombre normalizado coincide'); score += 40
+        elif any(len(x & y)>=2 and (x<=y or y<=x) for x in (n,preferred) for y in names):
+            reasons.append('Nombre parcial'); score += 20
+        if score: out.append((score, text(e['uuid']), ', '.join(reasons)))
+    return sorted(out, key=lambda x:(-x[0],x[1]))
+
+
+def empty(): return {'employees':{}, 'jobs':{}}
+
+
+def roster_index(roster, company_id):
+    company_id = uuid(company_id)
+    by_id, by_code = {}, defaultdict(list)
+    for e in roster:
+        if uuid(e.get('company_uuid')) != company_id: raise GustoError('Catálogo de otra empresa.')
+        eid = uuid(e.get('uuid'))
+        if eid in by_id: raise GustoError('UUID de empleado repetido.')
+        by_id[eid]=e
+        if text(e.get('employee_code')): by_code[text(e['employee_code'])].append(e)
+    return by_id, by_code
+
+
+def dynamic_template(roster, company_id):
+    by_id, by_code = roster_index(roster,company_id)
+    rows, issues = [], []
+    for eid,e in by_id.items():
+        code = text(e.get('employee_code')); jobs=e.get('jobs') or []
+        titles = [title(j.get('title')) for j in jobs]
+        try: ids = [uuid(j.get('uuid')) for j in jobs]
+        except GustoError: ids=[]
+        if (not active(e) or not code or len(by_code[code])!=1 or not jobs or not all(titles)
+                or len(set(titles))!=len(titles) or len(ids)!=len(jobs) or len(set(ids))!=len(ids)
+                or sum(j.get('primary') is True for j in jobs)!=1
+                or any(not isinstance(j.get('primary'),bool) for j in jobs)
+                or not text(e.get('first_name')) or not text(e.get('last_name'))):
+            issues.append({'Empleado':name(e),'Código':code,'Estado':'Catálogo incompleto o ambiguo: no se genera fila'})
+            continue
+        for j in jobs:
+            r = dict.fromkeys(GUSTO_COLUMNS,'')
+            r.update(first_name=text(e['first_name']),last_name=text(e['last_name']),gusto_employee_id=code,
+                     title=text(j['title'])+(' (Primary)' if j['primary'] else ''))
+            rows.append(r)
+    return rows,issues
+
+
+def decision(kind, source, target, reason):
+    if kind not in ('employee','job','employee_exclusion','job_pending','employee_pending') or not text(source) or not text(reason):
+        raise GustoError('Decisión incompleta: se requiere motivo.')
+    if len(text(reason))>300: raise GustoError('Motivo demasiado largo.')
+    return {'kind':kind,'source':text(source),'target':text(target),'reason':text(reason)}
+
+
+def apply_decision(state,d):
+    out=deepcopy(state); kind=d['kind']; source=d['source']; target=d['target']
+    group='employees' if kind.startswith('employee') else 'jobs'
+    if kind=='employee':
+        target=uuid(target)
+        if any(k!=source and v['kind']=='employee' and v['target']==target for k,v in out[group].items()):
+            raise GustoError('Ese UUID de Gusto ya está vinculado a otro registro Toast de esta empresa.')
+    if kind=='job' and not target: raise GustoError('Puesto de destino vacío.')
+    out[group][source]={**d,'target':target}
+    return out
+
+
+def effective(location, company_id, roster, toast_employees, toast_jobs, legacy_employees, legacy_jobs, legacy_template, state):
+    """Effective engine snapshot. Stale/ambiguous links become pending, not guessed."""
+    by_id, by_code=roster_index(roster,company_id)
+    rows,issues=dynamic_template(roster,company_id)
+    payable={r['gusto_employee_id'] for r in rows}
+    old_names=defaultdict(set)
+    for r in legacy_template:
+        old_names[text(r.get('gusto_employee_id'))].add((norm(r.get('first_name')),norm(r.get('last_name'))))
+    overrides={}; verified=set(); status=[]; short=location['short']
+    person_keys=Counter(m.get('person_key') for m in legacy_employees.values() if m.get('person_key'))
+    # Keep historical person keys and cross-company decisions; no new joint-employer inference.
+    records={text(t.get('guid')):t for t in toast_employees if text(t.get('guid'))}
+    if len(records)!=sum(bool(text(t.get('guid'))) for t in toast_employees):
+        raise GustoError('GUID de empleado Toast duplicado en catálogo.')
+    for guid in set(records) | {g for g,m in legacy_employees.items() if m.get('toast_location')==short} | set(state['employees']):
+        t=records.get(guid,{}); old=legacy_employees.get(guid,{})
+        if old.get('toast_location') not in (None,'',short):
+            raise GustoError('GUID Toast compartido o asociado a otra sucursal: revisión obligatoria.')
+        m={**old,'toast_location':short,'toast_name':toast_name(t) or old.get('toast_name',''),
+           'gusto_employee_id':'','pendiente':True,'excluir':False}
+        d=state['employees'].get(guid); e=None; label='Pendiente'
+        if d and d['kind']=='employee':
+            e=by_id.get(d['target']); label='Confirmado en PostgreSQL'
+            # A changed payee must not inherit a joint-employer confirmation silently.
+            if (e and (old.get('gusto_employee_id') or old.get('gusto_employee_id_propuesto')) != text(e.get('employee_code'))
+                    and old.get('person_key') and (old.get('persona_confirmada') or person_keys[old['person_key']]>1)):
+                e=None; label='Cambio de identidad con vínculo entre sucursales: revisión del mapa base'
+        elif d and d['kind']=='employee_exclusion':
+            m['excluir']=True; m['pendiente']=False; label='Exclusión confirmada'
+        elif not d and old.get('excluir'):
+            m['excluir']=True; m['pendiente']=False; label='Exclusión del mapa base'
+        elif not d and not old.get('pendiente') and old.get('gusto_employee_id'):
+            code=text(old['gusto_employee_id']); matches=by_code[code]
+            if len(matches)==1:
+                candidate=matches[0]
+                if old_names[code]=={(norm(candidate.get('first_name')),norm(candidate.get('last_name')))} and (not t or not old.get('toast_name') or tokens(old['toast_name']) in (tokens(toast_name(t)),tokens(f"{text(t.get('chosenName'))} {text(t.get('lastName'))}"))):
+                    e=candidate; label='Mapa previo revalidado por código y plantilla'
+        if e and active(e) and text(e.get('employee_code')) in payable:
+            m.update(gusto_employee_id=text(e['employee_code']),gusto_name=name(e),pendiente=False)
+            if d and d['kind']=='employee': verified.add(guid)
+        elif e or (d and d['kind']=='employee'):
+            label='Destino no activo o plantilla no verificable'
+        m['nota']=d['reason'] if d else old.get('nota','')
+        overrides[guid]=m
+        status.append({'GUID Toast':guid,'Toast':m['toast_name'],'Código':m['gusto_employee_id'],'Estado':label})
+    counts=Counter(m['gusto_employee_id'] for m in overrides.values() if m['gusto_employee_id'])
+    for r in status:
+        g=r['GUID Toast']; m=overrides[g]
+        if m['gusto_employee_id'] and counts[m['gusto_employee_id']]>1:
+            m.update(gusto_employee_id='',pendiente=True); verified.discard(g); r.update(Código='',Estado='Código duplicado: revisar')
+    # Engine keys use exact destination title; ambiguous normalized Toast titles are held.
+    destinations=defaultdict(set)
+    for r in rows: destinations[title(r['title'])].add(r['title'].removesuffix(' (Primary)').strip())
+    names=Counter(norm(j.get('title')) for j in toast_jobs if not j.get('deleted'))
+    jobs={}; job_status=[]
+    for j in toast_jobs:
+        if j.get('deleted'): continue
+        src=norm(j.get('title')); guid=text(j.get('guid')); d=state['jobs'].get(guid)
+        dest=d['target'] if d and d['kind']=='job' else (legacy_jobs.get((short,src),'') if not d else '')
+        candidates=destinations[title(dest)] if dest else set()
+        if src and names[src]==1 and len(candidates)==1:
+            jobs[(short,src)]=next(iter(candidates))
+        job_status.append({'Puesto Toast':text(j.get('title')),'GUID':guid,'Destino':jobs.get((short,src),''),'Estado':'OK' if (short,src) in jobs else 'Pendiente'})
+    linked={m['gusto_employee_id'] for m in overrides.values() if m['gusto_employee_id']}
+    unlinked=[{'Empleado Gusto':name(e),'Código':text(e.get('employee_code')),'Estado':'Sin vínculo validado'} for e in by_id.values() if active(e) and text(e.get('employee_code')) not in linked]
+    return {'employees':overrides,'jobs':jobs,'template':rows,'status':status,'job_status':job_status,'issues':issues,'verified':verified,'unlinked':unlinked}
+
+
+class MappingStore:
+    """Encrypted per-company snapshot plus immutable-by-app append-only audit events.
+    CAS revision prevents lost updates across Streamlit sessions.
+    """
+    def __init__(self,vault,environment,company_id,location_guid):
+        self.vault=vault; self.scope=(environment,uuid(company_id),uuid(location_guid))
+    def seal(self,data):
+        return self.vault.cipher.encrypt(json.dumps({'scope':self.scope,'data':data},ensure_ascii=False).encode())
+    def unseal(self,blob):
+        try:
+            r=json.loads(self.vault.cipher.decrypt(bytes(blob)))
+            if tuple(r['scope'])!=self.scope: raise ValueError
+            return r['data']
+        except Exception: raise GustoError('No se pudo verificar el registro cifrado de mapeos.') from None
+    def read(self):
+        try:
+            with self.vault.connect() as c, c.cursor() as cur:
+                cur.execute('SELECT revision,ciphertext FROM public.payroll_mapping_state WHERE environment=%s AND company_uuid=%s AND toast_location_uuid=%s',self.scope)
+                row=cur.fetchone()
+            return (int(row[0]),self.unseal(row[1])) if row else (0,empty())
+        except GustoError: raise
+        except Exception: raise GustoError('No se pudo leer mapeos: ejecuta gusto_mapping_schema.sql y revisa permisos.') from None
+    def save(self,revision,decisions,actor):
+        actor=text(actor)
+        if not actor or len(actor)>100 or not decisions: raise GustoError('Indica operador y decisión.')
+        try:
+            with self.vault.connect() as c, c.cursor() as cur:
+                cur.execute('INSERT INTO public.payroll_mapping_state (environment,company_uuid,toast_location_uuid,revision,ciphertext) VALUES (%s,%s,%s,0,%s) ON CONFLICT DO NOTHING',(*self.scope,self.seal(empty())))
+                cur.execute('SELECT revision,ciphertext FROM public.payroll_mapping_state WHERE environment=%s AND company_uuid=%s AND toast_location_uuid=%s FOR UPDATE',self.scope)
+                current,blob=cur.fetchone()
+                if current!=revision: raise GustoError('Otro operador modificó los mapeos. Actualiza el catálogo y revisa de nuevo.')
+                before=self.unseal(blob); after=before
+                for d in decisions: after=apply_decision(after,d)
+                cur.execute('UPDATE public.payroll_mapping_state SET revision=%s,ciphertext=%s,updated_at=now() WHERE environment=%s AND company_uuid=%s AND toast_location_uuid=%s',(revision+1,self.seal(after),*self.scope))
+                cur.execute('INSERT INTO public.payroll_mapping_audit (environment,company_uuid,toast_location_uuid,revision,ciphertext) VALUES (%s,%s,%s,%s,%s)',(*self.scope,revision+1,self.seal({'operator':actor,'decisions':decisions,'before':before})))
+            return revision+1
+        except GustoError: raise
+        except Exception: raise GustoError('No se pudo guardar la decisión en PostgreSQL. Actualiza antes de repetir.') from None
+    def history(self):
+        try:
+            with self.vault.connect() as c, c.cursor() as cur:
+                cur.execute('SELECT revision,created_at,ciphertext FROM public.payroll_mapping_audit WHERE environment=%s AND company_uuid=%s AND toast_location_uuid=%s ORDER BY revision DESC LIMIT 30',self.scope)
+                rows=cur.fetchall()
+            out=[]
+            for r,t,b in rows:
+                event=self.unseal(b)
+                for d in event['decisions']:
+                    group='employees' if d['kind'].startswith('employee') else 'jobs'
+                    previous=event['before'][group].get(d['source'],{})
+                    out.append({'Revisión':r,'UTC':str(t),'Operador (declarado)':event['operator'],
+                        'Tipo':d['kind'],'Origen Toast':d['source'],'Destino':d['target'],
+                        'Destino anterior':previous.get('target',''),'Motivo':d['reason']})
+            return out
+        except GustoError: raise
+        except Exception: raise GustoError('No se pudo leer historial.') from None
