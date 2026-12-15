@@ -159,6 +159,11 @@ def policy_reasons(result):
         out.extend(result.get('problems',[]))
         if any(a.get('nivel')=='bloquea' for a in result.get('avisos',[])):
             out.append('El motor registró un aviso bloqueante de integridad.')
+        # Turnos en una sucursal de Toast que no tiene empresa de Gusto: esas horas no
+        # entran a ningún CSV. El aviso también sale si no se pudieron leer sus turnos.
+        orphan=[a.get('texto','') for a in result.get('avisos',[]) if a.get('tipo')=='sucursal_sin_empresa_con_horas']
+        if orphan:
+            out.append('Toast tiene una sucursal sin empresa de Gusto con turnos en el periodo (o no se pudieron leer). Esas horas no entran a ningún CSV; avisa a Desarrollo. '+' | '.join(orphan))
         if number(result.get('hours_excluded'),nonnegative=True) or result.get('excluidos_con_horas'):
             out.append('Hay registros excluidos con horas; confirma su identidad antes de exportar.')
         if any(number(r.get('horas')) or number(r.get('prima')) for r in result['held_back'] if not identities.get(r.get('toast_guid'))):

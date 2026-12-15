@@ -381,7 +381,10 @@ def toast_locations(t):
         configured=[l for l in locations if l['configured']]
         if sorted(l['company'] for l in configured)!=sorted(C):
             raise RuntimeError('La configuración de empresas no coincide.')
-        tp.assert_all_locations_configured(locations)
+        # Una sucursal de Toast sin empresa de Gusto no detiene la consulta de las dos
+        # configuradas: el motor mide sus turnos del periodo y, si tuvo horas (o no se
+        # pudieron leer), payroll_delivery.policy_reasons bloquea la descarga.
+        S['toast_unconfigured_locations']=[l.get('toast_name') or l['guid'] for l in locations if not l['configured']]
         for c in C: ux.record(S,'Toast',c,True,now(),'Sucursales')
         return locations
     except Exception:
@@ -420,6 +423,9 @@ def _connection_status_contents():
         for c in C:
             e=entries.get(c,{})
             if e.get('attempt') and not e.get('ok'): st.caption(LABEL[c]+': consulta no verificada')
+    others=S.get('toast_unconfigured_locations')
+    if others:
+        st.caption('Toast también reporta '+', '.join(others)+' sin empresa de Gusto. No entra a estos CSV; si tiene turnos en el periodo, la descarga se bloquea hasta configurarla.')
 def connection_panel():
     global connection_slot
     connection_slot=st.empty()

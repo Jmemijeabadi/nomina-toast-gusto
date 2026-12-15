@@ -18,7 +18,7 @@ import workspace_ui_state as ux
 from test_payroll_workspace import P, states
 from test_payroll_delivery import fixture, complete_fixture
 
-SOURCE = Path(__file__).with_name('app.py').read_text()
+SOURCE = Path(__file__).with_name('app.py').read_text(encoding='utf-8')
 TREE = ast.parse(SOURCE)
 NS = dict(pd=pd, ge=ge, StringIO=StringIO)
 func = next(n for n in TREE.body if isinstance(n, ast.FunctionDef) and n.name=='smart_import_preview')

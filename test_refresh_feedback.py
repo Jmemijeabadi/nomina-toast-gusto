@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import unittest
 import payroll_workspace as w
 
-SRC=Path(__file__).with_name('app.py').read_text()
+SRC=Path(__file__).with_name('app.py').read_text(encoding='utf-8')
 TREE=ast.parse(SRC)
 P=(date(2026,11,28),date(2026,12,11))
 NOW=datetime(2026,12,15,tzinfo=timezone.utc)

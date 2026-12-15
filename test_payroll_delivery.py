@@ -108,6 +108,14 @@ class DeliveryTests(unittest.TestCase):
     def test_real_integrity_problem_not_waived(self):
         r,_=complete_fixture();r['problems'].append('Unknown issue');self.assertTrue(delivery.policy_reasons(r))
         r,_=complete_fixture();r['avisos'].append(dict(nivel='bloquea',tipo='cuadre_horas',texto='Missing hours'));self.assertTrue(delivery.policy_reasons(r))
+    def test_unconfigured_location_blocks_only_with_shifts(self):
+        r,reports=complete_fixture()
+        r['avisos'].append(dict(nivel='informativo',tipo='sucursal_sin_empresa_sin_horas',texto='Nueva existe sin turnos'))
+        self.assertEqual(release(result=r,reports=reports,complete_csv=True,with_warnings=True),[])
+        r['avisos'].append(dict(nivel='accion',tipo='sucursal_sin_empresa_con_horas',texto='Nueva tiene 3 turno(s)'))
+        reasons=delivery.policy_reasons(r)
+        self.assertTrue(any('sin empresa de Gusto' in x and 'Nueva tiene 3 turno(s)' in x for x in reasons))
+        with self.assertRaises(ValueError): delivery.delivery_zip(r,P)
     def test_calendar_and_approval_guards_remain(self):
         r,reports=complete_fixture()
         from test_payroll_workspace import states

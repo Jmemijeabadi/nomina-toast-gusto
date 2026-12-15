@@ -48,18 +48,18 @@ class WorkflowV9Tests(TestCase):
     def test_navigation_and_upload_retained(self):
         import payroll_workspace as w
         self.assertTrue({'Incidencias','Propinas','Revisar y exportar'}.issubset(w.NAVIGATION))
-        source=(ROOT/'app.py').read_text()
+        source=(ROOT/'app.py').read_text(encoding='utf-8')
         self.assertIn("if page=='Preparar nómina':",source)
         self.assertIn('st.file_uploader(',source)
         self.assertIn('expert_tip_inputs',source)
 
     def test_analysis_is_not_a_hidden_technical_action(self):
-        source=(ROOT/'gusto_mapping_ui.py').read_text()
+        source=(ROOT/'gusto_mapping_ui.py').read_text(encoding='utf-8')
         self.assertIn("button_host.button('Analizar periodo'",source)
         self.assertNotIn('Bandeja prioritaria',source)
 
     def test_existing_export_guard_remains(self):
-        source=(ROOT/'app.py').read_text()
+        source=(ROOT/'app.py').read_text(encoding='utf-8')
         self.assertIn('w.final_reasons(result,complete_csv=True,with_warnings=True)',source)
         self.assertIn('w.release_reasons(',source)
         self.assertIn('if not reasons:',source)

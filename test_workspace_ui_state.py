@@ -21,7 +21,7 @@ class DevelopmentAccess(unittest.TestCase):
     def test_wrong_password_and_lock(self):
         s={};ux.authenticate(s,'developer','developer','operator',NOW);self.assertFalse(ux.authenticate(s,'wrong','developer','operator',NOW));self.assertFalse(ux.unlocked(s,'developer',NOW));ux.authenticate(s,'developer','developer','operator',NOW);ux.lock(s);self.assertFalse(ux.unlocked(s,'developer',NOW))
     def test_navigation_guard_before_technical_configuration(self):
-        source=Path(__file__).with_name('app.py').read_text(); tree=ast.parse(source)
+        source=Path(__file__).with_name('app.py').read_text(encoding='utf-8'); tree=ast.parse(source)
         self.assertIn("NAV=('Preparar nómina','Empleados','Historial','Desarrollo')",source)
         self.assertIn("if technical:\n    require_development()",source)
         self.assertLess(source.index('    require_development()'),source.index("if page=='Configuración':"))
@@ -59,7 +59,7 @@ class ActionCases(unittest.TestCase):
 
 class ActualUIFunctions(unittest.TestCase):
     def function(self,name,ns):
-        src=Path(__file__).with_name('app.py').read_text(); tree=ast.parse(src)
+        src=Path(__file__).with_name('app.py').read_text(encoding='utf-8'); tree=ast.parse(src)
         f=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name==name)
         exec(compile(ast.Module(body=[f],type_ignores=[]),'app.py','exec'),ns)
         return ns[name]
@@ -78,6 +78,23 @@ class ActualUIFunctions(unittest.TestCase):
         s={'expert_approval':('old','operator')};toast=Mock(); locations=Mock(side_effect=RuntimeError('simulated Toast failure')); calendar=Mock();ui=Mock()
         check=self.function('check_connections',{'S':s,'toast':toast,'toast_locations':locations,'refresh_calendar':calendar,'ui':ui})
         check();calendar.assert_called_once();locations.assert_called_once();ui.record_error.assert_called_once();self.assertNotIn('expert_approval',s)
+    def test_unconfigured_toast_location_does_not_stop_the_query(self):
+        # 15 dic: una tercera sucursal en Toast tumbó Actualizar datos en las dos empresas.
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        locs=[{'guid':'g1','toast_name':'Bonita','company':A,'configured':True},{'guid':'g2','toast_name':'Gaslamp','company':B,'configured':True},{'guid':'g3','toast_name':'Sucursal nueva','company':'','configured':False}]
+        s={}; tp=SimpleNamespace(resolve_locations=Mock(return_value=locs))
+        f=self.function('toast_locations',{'S':s,'tp':tp,'C':COMPANIES,'ux':ux,'now':lambda:NOW})
+        self.assertEqual(f(object()),locs)
+        self.assertEqual(s['toast_unconfigured_locations'],['Sucursal nueva'])
+        self.assertEqual(ux.connection_status(s,'Toast',COMPANIES,NOW)[0],'Conectado')
+    def test_missing_configured_company_still_stops_the_query(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        s={}; tp=SimpleNamespace(resolve_locations=Mock(return_value=[{'guid':'g1','toast_name':'Bonita','company':A,'configured':True}]))
+        f=self.function('toast_locations',{'S':s,'tp':tp,'C':COMPANIES,'ux':ux,'now':lambda:NOW})
+        with self.assertRaises(RuntimeError): f(object())
+        self.assertEqual(ux.connection_status(s,'Toast',COMPANIES,NOW)[0],'Consulta pendiente')
     def test_last_period_read_does_not_follow_a_different_period_or_ping(self):
         s={};p=('2026-11-28','2026-12-11')
         for c in COMPANIES: ux.record(s,'Toast',c,True,NOW,'Turnos',p)
