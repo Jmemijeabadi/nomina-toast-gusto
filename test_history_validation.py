@@ -61,6 +61,10 @@ class Compare(TestCase):
     def calc(self): return compare(self.r,{BONITA:self.h},{BONITA:[EMPLOYEE]},self.a,self.p)[BONITA]
     def test_manual_total_matches_not_classification(self):
         rs=self.calc()['rows']; self.assertTrue(any(r['concept']=='Tips + cargos' and r['status']=='Coincide' for r in rs));self.assertTrue(any(r['concept']=='Cash Tips' and r['status']=='Revisar clasificación manual de propinas' for r in rs))
+    def test_tip_total_variation_not_engine_error(self):
+        self.h['concepts'][1]['amount']='120'
+        r=next(r for r in self.calc()['rows'] if r['concept']=='Tips + cargos')
+        self.assertEqual(r['status'],'Variación histórica; verificar ajuste de propinas');self.assertEqual(r['delta'],'30.00')
     def test_hours_match(self): self.assertTrue(any(r['concept']=='Regular Hours' and r['status']=='Coincide' for r in self.calc()['rows']))
     def test_meal_units_not_mixed(self):
         rows=[r for r in self.calc()['rows'] if r['concept'].startswith('Meal Premium')];self.assertEqual({r['unit'] for r in rows},{'h','USD'});self.assertTrue(all(r['delta'] is None for r in rows))

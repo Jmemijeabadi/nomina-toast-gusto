@@ -321,6 +321,31 @@ def tip_identity(candidates, employees, verified, worked, role_hours, raw):
     return (eligible[0], "nombre_legal_y_horas_puesto") if len(eligible)==1 else (None, "nombre_ambiguo")
 
 
+def single_tip_capture_title(titles, employee, guid, raw, role_hours, individual, jobs, location):
+    """Pure tips only: an already verified employee has exactly one capture row.
+
+    No changes to job or wage mapping. Preserve explicit individual overrides,
+    including invalid/tombstoned ones. Require legal name and period/job hours
+    to independently corroborate the source. Service charges and signed
+    adjustments stay on the original review path.
+    """
+    if len(titles) != 1 or not titles[0] or employee.get('deleted') or employee.get('pendiente') or employee.get('excluir'):
+        return ''
+    if norm(titles[0]) == norm(raw['job']):
+        return ''  # not a changed role; missing mapping still requires review
+    if norm(f"{employee.get('first_name_legal', '')} {employee.get('last_name', '')}") != norm(raw['employee']):
+        return ''
+    if raw['gratuity'] != 0 or min(raw['cash'],raw['non_cash']) < 0 or raw['cash']+raw['non_cash'] <= .005:
+        return ''
+    hours = raw.get('hours',0)
+    if hours <= 0 or abs(role_hours.get((guid,norm(raw['job'])),0)-hours) > .020000001:
+        return ''
+    matching = [j for (loc,j),(_,name) in jobs.items() if loc == location and norm(name)==norm(raw['job'])]
+    if not matching or any((guid,j) in individual for j in matching):
+        return ''
+    return titles[0]
+
+
 def tokens_de_nombre(nombre: str) -> frozenset:
     """Las palabras de un nombre, sin acentos ni mayusculas, para comparar."""
     texto = unicodedata.normalize("NFKD", nombre or "")
@@ -2140,6 +2165,11 @@ def build(client: ToastClient, start: date, end_inclusive: date,
             if title not in titles:
                 trace['reason'] = 'puesto_no_autorizado' if title else 'puesto_sin_equivalencia'
                 title = titles[0] if len(titles) == 1 and mapping_snapshot is None else ""
+                if mapping_snapshot is not None:
+                    title = single_tip_capture_title(titles, employee, guid, raw, role_hours,
+                        mapping_snapshot.get('individual_jobs',{}), jobs, location['short'])
+                    if title:
+                        method = 'captura_propina_puesto_unico'
             if not title:
                 trace['status'] = 'sin_destino'
                 if has_money:

@@ -110,8 +110,11 @@ def compare(result, histories, rosters, aliases, period):
             # keep both labels visible, never silently reclassify.
             delta=a-b; tol=Decimal('.01')
             status='Coincide' if abs(delta)<=tol else 'Diferencia por revisar'
-            if c in ge.TIPS_A_MANO and label in ('Paycheck Tips','Cash Tips','Service Charges') and abs(delta)>tol:
-                status='Revisar clasificación manual de propinas'
+            if abs(delta)>tol:
+                if c in ge.TIPS_A_MANO and label in ('Paycheck Tips','Cash Tips','Service Charges'):
+                    status='Revisar clasificación manual de propinas'
+                elif label in ('Tips + cargos','Paycheck Tips','Cash Tips','Service Charges'):
+                    status='Variación histórica; verificar ajuste de propinas'
             row(eid,jid,label,a,b,unit,status)
         out[c]={'evidence':ev,'counts':dict(Counter(r['status'] for r in rows)), 'rows':rows,'unmapped_preview_rows':missing,
                 'names':names,'job_names':job_names}
