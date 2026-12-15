@@ -141,6 +141,19 @@ class PreviewFirstTests(unittest.TestCase):
         run(env);run(env);run(env)
         env['ge'].build.assert_called_once();env['error'].assert_called_once()
 
+    def test_tip_notices_shown_to_the_operator_before_confirming(self):
+        env=setup(complete_fixture()); events=run(env)
+        self.assertNotIn(('expander','Avisos de propinas'),events)
+        env=setup(complete_fixture()); r=env['S']['expert_run']['result']
+        r['avisos'].append(dict(nivel='accion',tipo='propina_a_puesto_unico_revisar',grupo='tips',
+            texto="$0.23 de tips de 'Persona' (Prep, Gaslamp Quarter) no trae horas en el reporte; se pusieron en su unico puesto por hora de Gusto, 'Prep'."))
+        events=run(env)
+        warning=next(i for i,e in enumerate(events) if e[0]=='warning' and 'aviso(s) de propinas' in e[1])
+        self.assertIn(('expander','Avisos de propinas'),events)
+        self.assertTrue(any(e[0]=='write' and '\\$0.23' in e[1] and 'Persona' in e[1] for e in events))
+        confirm=next(i for i,e in enumerate(events) if e[0]=='button' and e[1]=='Confirmar nómina')
+        self.assertLess(warning,confirm)
+
     def test_tips_in_check_need_their_own_confirmation(self):
         # Bonita capturaba estas propinas como Cash Tips: si ya se entregaron en efectivo,
         # el CSV las pagaría otra vez en el cheque.

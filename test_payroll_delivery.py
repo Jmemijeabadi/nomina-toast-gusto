@@ -60,6 +60,17 @@ class DeliveryTests(unittest.TestCase):
         for n in names:self.assertEqual(next(csv.reader(StringIO(z.read(n).decode()))),list(ge.GUSTO_COLUMNS))
         self.assertIn('Diferencia salarial',z.read('LEER_ANTES_DE_PROCESAR.txt').decode())
 
+    def test_tip_notices_for_the_operator(self):
+        r,_=complete_fixture()
+        r['avisos']+=[dict(nivel='accion',tipo=t,texto=x) for t,x in (('propina_a_puesto_unico_revisar','uno'),('propina_a_puesto_unico_revisar','uno'),
+            ('sin_tips_del_pool','dos'),('efectivo_en_puesto_inesperado','tres'),('descansos_no_tomados','otro'),('tips_sin_ubicar','retenido'))]
+        r['avisos'].append(dict(nivel='bloquea',tipo='sin_tips_del_pool',texto='bloqueo'))
+        self.assertEqual(delivery.tip_notices(r),['uno','dos','tres'])
+        self.assertEqual(delivery.tip_notices(complete_fixture()[0]),[])
+        # No bloquean la descarga.
+        r,_=complete_fixture();r['avisos']+=[dict(nivel='accion',tipo=t,texto=t) for t in delivery.TIP_NOTICES]
+        self.assertEqual(delivery.policy_reasons(r),[])
+
     def test_only_advisory_rates_do_not_block(self):
         r,reports=complete_fixture()
         for status in ('Diferencia salarial','Turno anterior a tarifa vigente: revisar historial','Tarifa Toast ausente / no positiva: revisar'):

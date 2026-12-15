@@ -896,6 +896,15 @@ with st.container(border=True):
         with st.expander('Turnos bajo el salario mínimo'):
             st.dataframe([{**r,'Empresa':LABEL.get(r['Empresa'],r['Empresa'])} for r in low_wage],hide_index=True)
     for c,y in missing_wage: st.caption(f'Sin salario mínimo registrado para {y} en {LABEL.get(c,c)}: no se comparó. Pide a Desarrollo agregarlo en salario_minimo.py.')
+    # Aviso, no bloqueo: propinas que entran al CSV con algo raro o que no le llegaron a
+    # alguien. Solo se corrigen en Tips Manager; sin esto el operador no las vería.
+    tip_notes=delivery.tip_notices(result)
+    if tip_notes:
+        st.warning(f'{len(tip_notes)} aviso(s) de propinas para revisar en Tips Manager antes de confirmar. No bloquean la descarga.')
+        with st.expander('Avisos de propinas'):
+            for note in tip_notes:
+                for cc in C: note=note.replace(cc,LABEL[cc])
+                st.write('• '+note.replace('$','\\$'))
     historical=all(v['state']=='processed' for v in states.values())
     if historical:
         st.info('Periodo ya procesado en Gusto. Puedes revisar la tabla, pero no volver a exportarla para pago.')

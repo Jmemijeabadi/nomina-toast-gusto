@@ -18,6 +18,9 @@ TIP_FIELDS = ('cash', 'non_cash', 'gratuity')
 # como en el control anterior), también cuando Toast no trae tarifa. 'Diferencia salarial',
 # 'Turno anterior a tarifa vigente' y 'Tarifa Toast ausente' siguen siendo avisos.
 UNVERIFIABLE_RATE = gusto_reconcile.UNVERIFIABLE_GUSTO
+# Avisos de propinas que no bloquean pero el operador debe ver antes de confirmar: el
+# dinero entra al CSV (o falta en alguien) y solo se corrige en Tips Manager.
+TIP_NOTICES = ('propina_a_puesto_unico_revisar', 'sin_tips_del_pool', 'efectivo_en_puesto_inesperado')
 HOUR_FIELDS = ('regular', 'overtime', 'doble')
 STATUSES = {'csv','identidad_pendiente','sin_destino','cuenta_no_persona'}
 ZERO = Decimal(0)
@@ -44,6 +47,12 @@ def totals(result):
             'tips':sum((sum(number(r[k]) for k in TIP_FIELDS) for r in tips), ZERO),
             'tip_rows':len(tips),
             'hour_rows':sum(bool(number(r.get('horas')) or number(r.get('prima'))) for r in result.get('held_back',[]))}
+
+
+def tip_notices(result):
+    """Textos de los avisos de TIP_NOTICES, sin repetir, para enseñarlos antes de confirmar."""
+    return list(dict.fromkeys(a.get('texto') for a in result.get('avisos', [])
+                              if a.get('tipo') in TIP_NOTICES and a.get('nivel') != 'bloquea' and a.get('texto')))
 
 
 def has_pending(result):
