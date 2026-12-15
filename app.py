@@ -18,6 +18,7 @@ import gusto_audit_v7 as av
 import gusto_export as ge
 import toast_payroll as tp
 import payroll_workspace as w
+import payroll_resolution as guided
 import gusto_history as gh
 import gusto_history_compare as hc
 from gusto_debug import Aliases, report as debug_report
@@ -153,8 +154,10 @@ def roster_names(found):
 
 def save(l,d,store,kind,source,target,actor):
     invalidate()
+    S['expert_case_reset']=True
     try: ui._save(store,d,l,kind,source,target,'Verificado por el operador en el centro de nómina',actor,'mapping_snapshot_'+l['company'])
-    except Exception as e: error('mapping_save:'+l['company'],e)
+    except Exception as e:
+        S.pop('expert_case_reset',None); error('mapping_save:'+l['company'],e)
 
 def person_panel(c,g,found,actor,allow_correction=False):
     l,d,a,store,summary=found[c]; e=d['effective']; people={gm.text(t.get('guid')):t for t in d['people'] if t.get('guid')}; t=people.get(g,{})
@@ -163,17 +166,25 @@ def person_panel(c,g,found,actor,allow_correction=False):
     cases=[r for r in summary['rows'] if r['person']==g]; alias=(Aliases(ui.alias_key()).id(c,'toast',g) or 'sin referencia')[-8:]
     st.subheader(gm.toast_name(t) or 'Registro sin catálogo'); st.caption(f'{LABEL[c]} · {fmt(a["people"].get(g,0))} horas · Ref. {alias}')
     if not linked or allow_correction:
-        payable={x['gusto_employee_id'] for x in e['template']}; occupied={v.get('gusto_employee_id') for k,v in e['employees'].items() if k!=g and v.get('gusto_employee_id')}
-        targets={i:x for i,x in idx.items() if gm.text(x.get('employee_code')) in payable and gm.text(x.get('employee_code')) not in occupied}
-        old=tp.load_employee_map().get(g,{})
-        ranked=gm.suggestions(t,roster,old.get('gusto_employee_id') or old.get('gusto_employee_id_propuesto','')) if t else []
-        ranks={i:(score,why) for score,i,why in ranked if i in targets}
-        options=[None]+list(ranks)+sorted(set(targets)-set(ranks),key=lambda i:gm.name(targets[i]).casefold())
+        legacy=tp.load_employee_map(); old=legacy.get(g,{})
+        targets,ranks,options,suggested,invalid=guided.identity_options(d,g,legacy,a)
+        if not linked:
+            st.info('Acción: elige en Gusto a la misma persona que aparece en Toast. Guardarás el vínculo para las próximas nóminas.')
+        if suggested and not allow_correction:
+            st.success('Coincidencia recomendada: '+gm.name(targets[suggested]))
+            st.caption('Evidencia: '+ranks[suggested][1]+'. Verifica que sea la misma persona antes de guardar.')
+        elif not linked:
+            st.warning('No hay una coincidencia recomendada utilizable. No adivines la identidad.')
+        if invalid:
+            for employee,why,reason in invalid:
+                st.warning(f'{employee} · {why}. No se puede seleccionar: {reason}')
+            st.caption('Si falta un puesto o código, corrígelo en Gusto y pulsa Analizar periodo. Si ya está vinculado, revisa el vínculo existente en Directorio.')
         left,right=st.columns(2)
         with left:
             flag('TOAST'); st.markdown('**'+(gm.toast_name(t) or 'Sin registro')+'**'); st.caption('Origen de horas y marcajes')
         with right:
-            flag('GUSTO'); dest=st.selectbox('Empleado de destino',options,format_func=lambda i:'Seleccionar empleado' if i is None else gm.name(targets[i])+(' · '+ranks[i][1] if i in ranks else ''),key=f'expert_emp_{c}_{g}_{d["revision"]}')
+            flag('GUSTO'); dest=st.selectbox('¿Quién es esta persona en Gusto?',options,index=options.index(suggested) if suggested and not allow_correction else 0,format_func=lambda i:'Seleccionar empleado' if i is None else gm.name(targets[i])+(' · '+ranks[i][1] if i in ranks else ''),key=f'expert_emp_{c}_{g}_{d["revision"]}')
+            if dest: st.caption('Puestos en Gusto: '+', '.join(str(j.get('title') or 'Sin nombre') for j in targets[dest].get('jobs',[])))
         history=S.get('expert_historical_detail',{})
         if history.get('period')==S.get('expert_selected_period') and history.get('identity')==gs.connection_identity() and c in history.get('data',{}):
             hd=history['data'][c]; aa=Aliases(ui.alias_key())
@@ -183,8 +194,9 @@ def person_panel(c,g,found,actor,allow_correction=False):
                 if any(e['employee']==historical_id and e['excluded'] is False for e in hd['employees']):
                     st.caption(f'Evidencia adicional: el destino figura en el histórico con {fmt(hh)} h. Toast: {fmt(a["people"].get(g,0))} h. No prueba identidad por sí solo.')
                 else: st.caption('El destino no figura en el detalle histórico recuperado; esto no descarta una identidad.')
-        if not linked: st.warning('Identidad pendiente. Confirma solamente si es la misma persona y corresponde a esta empresa.')
-        if st.button('Confirmar vínculo',type='primary',disabled=not dest or not actor.strip() or not t,key=f'expert_save_emp_{c}_{g}'): save(l,d,store,'employee',g,dest,actor)
+        if not actor.strip(): st.caption('Escribe el nombre del operador arriba para habilitar Guardar.')
+        if not targets: st.info('No hay empleados de destino disponibles. Revisa el catálogo o vínculos existentes en Gusto / Directorio.')
+        if st.button('Guardar: es la misma persona',type='primary',disabled=not dest or not actor.strip() or not t,key=f'expert_save_emp_{c}_{g}'): save(l,d,store,'employee',g,dest,actor)
         evidence=[]
         for cc,(_,dd,_,_,_) in found.items():
             for score,x,why in dash.historical_candidates(t,dd.get('historical',[]),old.get('gusto_employee_id','')) if t else []:
@@ -205,19 +217,21 @@ def person_panel(c,g,found,actor,allow_correction=False):
     for r in cases:
         j=r['job']; category=r['category']
         if category=='jobs':
-            st.markdown('**Puesto pendiente · '+r['title']+' · '+fmt(r['hours'])+' h**')
+            st.markdown('**Elegir puesto autorizado · '+r['title']+' · '+fmt(r['hours'])+' h**')
+            st.caption('Toast registró estas horas en '+r['title']+'. Selecciona únicamente el puesto de Gusto que el responsable de nómina autorice para este trabajo y tarifa.')
             allowed={gm.title(x['title']) for x in e['template'] if x['gusto_employee_id']==code}
             opts={x['uuid']:x for x in linked['jobs'] if gm.title(x['title']) in allowed}
             dest=st.selectbox('Puesto Gusto',[None]+list(opts),format_func=lambda i:'Seleccionar puesto' if i is None else opts[i]['title']+' · '+str(opts[i].get('rate','?')),key=f'expert_job_{c}_{g}_{j}_{d["revision"]}')
-            if st.button('Confirmar equivalencia',disabled=not dest or j not in roles or not actor.strip(),key=f'expert_job_save_{c}_{g}_{j}'):
+            if not opts or j not in roles: st.warning('No hay puesto utilizable. Corrige el catálogo o puesto de origen y pulsa Analizar periodo.')
+            if st.button('Guardar puesto para este empleado',type='primary',disabled=not dest or j not in roles or not actor.strip(),key=f'expert_job_save_{c}_{g}_{j}'):
                 b=av.binding(g,j,linked['uuid'],dest,'Equivalencia individual revisada')
                 save(l,d,store,b['kind'],b['source'],b['target'],actor)
         elif category=='wages':
             st.markdown('**Tarifa por revisar · '+r['title']+' · '+fmt(r['hours'])+' h**')
             x,y,z=st.columns(3); x.metric('Toast / h',str(r['toast_rate'] or '—')); y.metric('Gusto / h',str(r['gusto_rate'] or '—')); z.metric('Impacto base',usd(r['impact']) if 'Diferencia salarial' in r['flags'] else 'No calculable')
-            st.caption('Corrige la fuente autorizada y analiza nuevamente. No se sustituye una tarifa ni se omite la alerta.')
+            st.info('Acción fuera de la app: verifica la tarifa autorizada con nómina. Si Toast está desactualizado, corrige Toast; si Gusto está incorrecto, corrige Gusto. Después pulsa Analizar periodo. No se ajusta la tarifa automáticamente.')
         elif category in ('time','unchecked','salaried'):
-            st.warning(dash.LABELS[category]+' · '+fmt(r['hours'])+' h. Verifica marcajes o compensación en el sistema original.')
+            st.warning(guided.ACTIONS[category][0]+' · '+fmt(r['hours'])+' h. '+guided.ACTIONS[category][1])
     if not cases: st.success('Sin incidencias previas para este registro.')
 
 if not gs.configured(): st.error('La conexión de Gusto no está configurada. Contacta al administrador.'); st.stop()
@@ -230,11 +244,6 @@ NAV=w.NAVIGATION
 if S.get('expert_nav') not in NAV: S['expert_nav']='Resumen'
 def go(page): S['expert_nav']=page
 with st.sidebar:
-<<<<<<< HEAD
-    st.header("Configuración")
-    st.caption("TEF · Herramientas de administración")
-    gusto_streamlit.calendar_panel()
-=======
     st.markdown('<div class="navbrand"><small>TACOS EL FRANC</small><strong>Payroll</strong><small>Toast ↔ Gusto</small></div>',unsafe_allow_html=True)
     page=st.radio('Navegación',list(NAV),key='expert_nav',label_visibility='collapsed')
     st.divider()
@@ -260,7 +269,7 @@ if page=='Configuración':
         analysis[c]={**a,'fresh':True,'tips_manager_loaded':c in run.get('reports',{}),'dashboard':summary,'historical_count':len(d.get('historical',[])),'catalog_changes':d.get('catalog_changes'),'issues':pf.period_issues(d,a),'salary':av.salary_audit(d,a),'individual_jobs':d['effective'].get('individual_jobs',{}),'review':pf.reverse_queue(d,tp.load_employee_map(),a)}
     try:
         payload=debug_report(S.get('debug_catalogs_v5',{}),run.get('result'),period,S.get('debug_errors_v5',{}),'managed',stale=True,alias_key=ui.alias_key(),run_period=S.get('debug_run_period_v5'),analysis=analysis)
-        payload['app_version']='Payroll Workspace RC3 CSV completo'; payload['workspace']={'companies_verified':list(analysis),'calendar_states':{c:v['state'] for c,v in w.period_state(S.get('expert_calendars',{}),period).items()},'approval_in_session':bool(S.get('expert_approval')),'result_in_session':bool(run)}
+        payload['app_version']='Payroll Workspace RC3 incidencias guiadas'; payload['workspace']={'companies_verified':list(analysis),'calendar_states':{c:v['state'] for c,v in w.period_state(S.get('expert_calendars',{}),period).items()},'approval_in_session':bool(S.get('expert_approval')),'result_in_session':bool(run)}
         st.download_button('Descargar diagnóstico técnico',json.dumps(payload,ensure_ascii=False,indent=2,allow_nan=False),f'diagnostico_workspace_{period[0]}_{period[1]}.json',mime='application/json')
     except Exception as e: error('debug_export',e)
     st.caption('Los mapas CSV del repositorio siguen disponibles en V9 para administración. Gusto permanece en solo lectura.')
@@ -349,7 +358,6 @@ if page=='Directorio':
             try: st.dataframe(store.history(),hide_index=True)
             except Exception as e: error('history:'+c,e)
     st.stop()
->>>>>>> c435ce526415cbe575cd01a9b73632f9a0d410b0
 
 summ=dash.combine([v[4] for v in found.values()]); queue=[(c,g,rs) for c in C for g,rs in w.case_people(found[c][4])]
 identity_count=sum(any(r['category']=='identity' for r in rs) for _,_,rs in queue)
@@ -419,22 +427,51 @@ if page=='Propinas':
     st.button('Continuar a revisión final',on_click=go,args=('Revisar y exportar',),type='primary',disabled=len(current_reports)!=len(C) or bool(current_errors))
     st.stop()
 if page=='Incidencias':
+    st.caption('Revisa una persona a la vez. Cada tarjeta te dice qué hacer. Los vínculos guardados se reutilizan en las próximas nóminas.')
     if not queue:
-        st.success('No se encontraron incidencias previas. Todavía falta el cuadre final de la nómina.')
+        st.success('Sin incidencias previas. Todavía falta comprobar el cuadre final y las propinas.')
         st.button('Continuar a propinas',on_click=go,args=('Propinas',),type='primary'); st.stop()
-    filtercol,searchcol=st.columns(2)
-    with filtercol: branch=st.selectbox('Sucursal',['all',*C],format_func=lambda x:'Ambas sucursales' if x=='all' else LABEL[x])
-    with searchcol: query=st.text_input('Buscar empleado').strip().casefold()
-    filtered=[(c,g,rs) for c,g,rs in queue if (branch=='all' or branch==c) and query in rs[0]['name'].casefold()]
-    st.caption(f'{len(filtered)} de {len(queue)} registros por revisar. Las decisiones verificadas se guardan en Neon.')
-    if not filtered: st.info('No hay coincidencias con esos filtros.'); st.stop()
-    choices=[(c,g) for c,g,rs in filtered]; by={(c,g):rs for c,g,rs in filtered}
-    if S.get('expert_case') not in choices: S['expert_case']=choices[0]
-    c,g=st.selectbox('Seleccionar empleado',choices,format_func=lambda k:LABEL[k[0]]+' · '+by[k][0]['name']+' · '+', '.join(dict.fromkeys(dash.LABELS[r['category']] for r in by[k])),key='expert_case')
-    actor=st.text_input('Nombre del operador (para guardar decisiones)',value=S.get('expert_operator_saved',''),key='expert_operator'); S['expert_operator_saved']=actor
-    with st.container(border=True): person_panel(c,g,found,actor)
-    with st.expander('Confirmar varias identidades recomendadas'):
+    legacy=tp.load_employee_map()
+    suggested_keys={(c,g) for c,(_,d,a,_,_) in found.items() for g in guided.recommendations(d,legacy,a)}
+    queue=guided.ordered(queue,suggested_keys)
+    counts={k:sum(guided.primary(rs)==k for _,_,rs in queue) for k in guided.PRIORITY}
+    cols=st.columns(3)
+    cols[0].metric('Vincular personas',counts['identity'])
+    cols[0].caption(f'{sum((c,g) in suggested_keys and guided.primary(rs)=="identity" for c,g,rs in queue)} con coincidencia recomendada')
+    cols[1].metric('Elegir puestos',counts['jobs'])
+    cols[2].metric('Otros controles',len(queue)-counts['identity']-counts['jobs'])
+    st.caption(f'{len(queue)} registros de empleado requieren atención. Se cuenta cada registro una sola vez según su primera acción.')
+    actor=st.text_input('Tu nombre (para guardar las decisiones)',value=S.get('expert_operator_saved',''),key='expert_operator'); S['expert_operator_saved']=actor
+    if not actor.strip(): st.info('Escribe tu nombre una vez. Luego podrás guardar los vínculos y puestos que verifiques.')
+    branch='all'; query=''; category='all'
+    with st.expander('Buscar o filtrar (opcional)'):
+        filtercol,searchcol=st.columns(2)
+        with filtercol: branch=st.selectbox('Sucursal',['all',*C],format_func=lambda x:'Ambas sucursales' if x=='all' else LABEL[x],key='guided_branch')
+        with searchcol: query=st.text_input('Buscar empleado',key='guided_search').strip().casefold()
+        category=st.selectbox('Tipo de acción',['all',*guided.PRIORITY],format_func=lambda x:'Todas' if x=='all' else guided.ACTIONS[x][0],key='guided_category')
+    filtered=[(c,g,rs) for c,g,rs in queue if (branch=='all' or branch==c) and query in rs[0]['name'].casefold() and (category=='all' or guided.primary(rs)==category)]
+    if not filtered:
+        st.info('No hay coincidencias con esos filtros. Amplía los filtros; todavía hay otros registros por revisar.')
+    else:
+        choices=[(c,g) for c,g,rs in filtered]; by={(c,g):rs for c,g,rs in filtered}
+        if S.pop('expert_case_reset',False) or S.get('expert_case') not in choices: S['expert_case']=choices[0]
+        c,g=st.selectbox('Persona por revisar',choices,format_func=lambda k:LABEL[k[0]]+' · '+by[k][0]['name']+' · '+guided.ACTIONS[guided.primary(by[k])][0],key='expert_case')
+        pos=choices.index((c,g)); action,detail=guided.ACTIONS[guided.primary(by[c,g])]
+        st.caption(f'Persona {pos+1} de {len(choices)} · {len(queue)} pendientes en total')
+        with st.container(border=True):
+            st.markdown('### '+action)
+            st.write(detail)
+            person_panel(c,g,found,actor)
+        def choose_case(value): S['expert_case']=value
+        prev,nxt=st.columns(2)
+        prev.button('Anterior',disabled=pos==0,on_click=choose_case,args=(choices[max(0,pos-1)],),key='guided_prev',width='stretch')
+        nxt.button('Revisar siguiente (sin resolver esta)',disabled=pos==len(choices)-1,on_click=choose_case,args=(choices[min(len(choices)-1,pos+1)],),key='guided_next',width='stretch')
+        st.caption('Pasar a otra persona no elimina la incidencia ni desbloquea la exportación.')
+    with st.expander('Confirmar varias coincidencias a la vez (opcional)'):
         b=st.selectbox('Empresa',C,format_func=LABEL.get,key='expert_batch_company'); l,d,a,store,_=found[b]; ui.reverse_panel(store,d,l,a,actor,'mapping_snapshot_'+b)
+    st.divider()
+    st.button('Ir a propinas y continuar revisión',on_click=go,args=('Propinas',),type='secondary')
+    st.caption('Puedes calcular una vista previa aunque haya incidencias. La descarga definitiva seguirá bloqueada hasta resolver las obligaciones pendientes.')
     st.stop()
 # Only the review screen renders computation and release controls.
 with st.container(border=True):
@@ -461,61 +498,13 @@ with st.container(border=True):
     if not current:
         if run: st.warning('La vista previa ya no corresponde a las entradas vigentes. Calcula nuevamente.')
         st.stop()
-<<<<<<< HEAD
-
-    # Configuracion: los mapeos y los templates vienen en el repo, asi que la app
-    # no pide nada. El uploader existe solo para reemplazarlos sin tener que
-    # commitear, por ejemplo cuando entra alguien nuevo y hay que actualizar el
-    # mapeo a mitad de una quincena.
-    propios = st.session_state.get("dir_config")
-    toast_payroll.set_session_data_dir(propios)
-
-    faltan_config = [n for n in ARCHIVOS_CONFIG
-                     if not os.path.exists(toast_payroll.data_path(n))]
-
-    st.divider()
-    if faltan_config:
-        st.error(f"Falta la configuracion: {', '.join(faltan_config)}")
-        st.caption("Deberia venir en el repo. Subila aca para esta sesion.")
-    else:
-        st.caption("Configuracion cargada del repo.")
-
-    with st.expander("Cambiar la configuracion de esta sesion", expanded=bool(faltan_config)):
-        st.caption("Solo si hace falta un mapeo mas nuevo que el del repo. Lo que "
-                   "subas vale para esta sesion; para que quede, hay que "
-                   "commitearlo.")
-        if not propios:
-            propios = tempfile.mkdtemp(prefix="payroll_cfg_")
-            for nombre in ARCHIVOS_CONFIG:
-                origen = toast_payroll.data_path(nombre)
-                if os.path.exists(origen):
-                    shutil.copy(origen, os.path.join(propios, nombre))
-            st.session_state["dir_config"] = propios
-            toast_payroll.set_session_data_dir(propios)
-
-        for nombre, etiqueta in ARCHIVOS_CONFIG.items():
-            subido = st.file_uploader(etiqueta, type=["csv"], key=f"cfg_{nombre}")
-            ruta = os.path.join(propios, nombre)
-            if subido is not None and aplicar_configuracion_subida(ruta, subido.getvalue()):
-                # Un mapeo o una plantilla nuevos: lo que la app guardo leyendo
-                # los anteriores ya no sirve, y lo generado con ellos tampoco.
-                # Dejarlo en pantalla seria ofrecer para bajar un archivo armado
-                # con la configuracion que se acaba de reemplazar.
-                get_locations.clear()
-                plantillas_por_sucursal.clear()
-                for llave in ("resultado", "huella", "dir_csv", "periodo_csv"):
-                    st.session_state.pop(llave, None)
-                st.rerun()
-            if os.path.exists(ruta):
-                st.caption(f"✅ {nombre}")
-
-    if faltan_config:
-        startup_status.error("Faltan archivos de configuración. Abre el menú lateral para revisarlos.")
-=======
     result=run['result']; blockers=w.final_reasons(result,complete_csv=True)
     flag('Vista previa con bloqueos' if blockers else 'Cuadre completado · falta aprobación','bad' if blockers else 'good')
     if blockers:
-        for reason in blockers: st.error(reason)
+        st.error('Todavía no se puede descargar una nómina definitiva. Resuelve los pendientes de empleados, puestos y tarifas; después recalcula.')
+        st.button('Ir a resolver empleados y puestos',on_click=go,args=('Incidencias',),type='primary')
+        with st.expander('Motivos técnicos de bloqueo'):
+            for reason in blockers: st.write(reason)
     rows=[]
     for c,fs in result.get('by_company',{}).items():
         def sumcol(k): return sum(float(f.get(k) or 0) for f in fs)
@@ -537,7 +526,9 @@ with st.container(border=True):
             labels={'nombre_exacto':'Nombre exacto','nombre_legacy':'Mapa anterior','nombre_legal_y_horas_puesto':'Nombre legal y horas de puesto coinciden','nombre_no_encontrado':'Nombre no encontrado','nombre_ambiguo':'Más de un registro posible','registro_excluido':'Registro excluido','vinculo_no_verificado':'Identidad pendiente','puesto_sin_equivalencia':'Puesto sin equivalencia','puesto_no_autorizado':'Puesto no autorizado para empleado','cuenta_sistema':'Cuenta sin persona','captura_propina_puesto_unico':'Propina: único puesto de captura verificado'}
             def display_tip(r):
                 return {'Empresa':LABEL.get(r['company'],r['company']),'Fila':r['row'],'Empleado':r['employee'],'Puesto':r['job'],'Horas reporte':r['hours'],'Importe':r['total'],'Destino':r['title'] or 'Pendiente','Motivo':labels.get(r['reason'],r['reason']),'Candidatos Toast':len(r['candidates'])}
-            if pending: st.dataframe([display_tip(r) for r in pending],hide_index=True)
+            if pending:
+                st.dataframe([{**display_tip(r),'Qué hacer':guided.tip_action(r['reason'])} for r in pending],hide_index=True)
+                st.button('Buscar empleado en Directorio',on_click=go,args=('Directorio',),key='tip_go_directory')
             recovered=[r for r in trace if r['status'] in ('csv','captura_manual') and r['reason'] in ('nombre_legal_y_horas_puesto','captura_propina_puesto_unico') and any(abs(r[k])>.005 for k in ('cash','non_cash','gratuity'))]
             if recovered:
                 st.warning('Revisa los destinos recuperados: nombre legal y horas de origen concordantes; puesto único de captura para propinas cuando procede. No se modificaron puestos laborales ni mapeos.')
@@ -556,7 +547,6 @@ with st.container(border=True):
     if all(v['state']=='processed' for v in states.values()):
         historical_panel(period,run)
         st.info('Periodo histórico: no se puede aprobar ni exportar para volver a pagar.')
->>>>>>> c435ce526415cbe575cd01a9b73632f9a0d410b0
         st.stop()
     st.subheader('Aprobar y entregar a Gusto')
     signature=run['sig']; actor=st.text_input('Responsable de revisión',value=S.get('expert_operator_saved',''),key='expert_final_actor')
