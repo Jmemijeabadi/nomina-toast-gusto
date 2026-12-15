@@ -611,11 +611,13 @@ if page=='Configuración':
         debug_reports,debug_errors=w.validate_saved_reports(S.get('expert_tip_inputs',{}),period,roster_names(found_debug))
         valid_debug=bool(run and len(found_debug)==len(C) and len(debug_reports)==len(C) and not debug_errors and run.get('period')==period and run.get('revisions')=={c:v[1]['revision'] for c,v in found_debug.items()} and run.get('identity')==gs.connection_identity() and run.get('reports')=={c:r['digest'] for c,r in debug_reports.items()} and now()-run['created']<timedelta(minutes=15))
         payload=debug_report(S.get('debug_catalogs_v5',{}),run.get('result'),period,S.get('debug_errors_v5',{}),'managed',stale=not valid_debug,alias_key=ui.alias_key(),run_period=S.get('debug_run_period_v5'),analysis=analysis)
-        payload['app_version']='Payroll Workspace RC3 operación y desarrollo hotfix consulta'; payload['workspace']={'companies_verified':list(analysis),'calendar_states':{c:v['state'] for c,v in w.period_state(S.get('expert_calendars',{}),period).items()},'approval_in_session':bool(S.get('expert_approval')),'result_in_session':bool(run)}
+        payload['app_version']='Payroll Workspace RC3 revisión 15 dic'; payload['workspace']={'companies_verified':list(analysis),'calendar_states':{c:v['state'] for c,v in w.period_state(S.get('expert_calendars',{}),period).items()},'approval_in_session':bool(S.get('expert_approval')),'result_in_session':bool(run)}
         payload['workspace']['connections']=ux.public_checks(S)
         fb=S.get('expert_refresh_feedback',{}); payload['workspace']['last_refresh']={k:(list(map(str,v)) if k=='period' else v.isoformat() if hasattr(v,'isoformat') else v) for k,v in fb.items()}
         payload['workspace']['verification_reasons']=S.get('expert_verification_reasons',{})
         payload['workspace']['analysis_stages']=S.get('expert_analysis_stages',{})
+        # Nombres de sucursal (no de personas): sin ellos, la caída del 15 dic no se podía diagnosticar.
+        payload['workspace']['toast_unconfigured_locations']=S.get('toast_unconfigured_locations',[])
         payload['workspace']['period_exceptions']={c:{'follow_up_count':len(ex.period_records(d['state'],'period_exceptions',period)),'tip_confirmations_count':len(ex.period_records(d['state'],'tip_rows',period))} for c,(_,d,_,_,_) in found_debug.items()}
         st.download_button('Descargar diagnóstico técnico',json.dumps(payload,ensure_ascii=False,indent=2,allow_nan=False),f'diagnostico_workspace_{period[0]}_{period[1]}.json',mime='application/json')
     except Exception as e: error('debug_export',e)

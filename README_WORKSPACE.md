@@ -82,7 +82,7 @@ En **Incidencias** (también en **Directorio**), selecciona al empleado. En la t
 ### Propinas ambiguas
 
 1. Guarda los dos CSV originales de Tips Manager en **Propinas**.
-2. En **Revisar y exportar**, calcula la vista previa. Baja a **Excepciones del periodo**.
+2. Calcula la vista previa. En **Preparar nómina**, la fila ambigua aparece como pendiente con su tarjeta de evidencia; en **Desarrollo → Revisar y exportar**, elige **Resolver pendientes → Resolver propinas ambiguas / seguimiento**.
 3. En una fila con nombre ambiguo, comprueba los candidatos exactos de Toast, sus horas y puestos y su vínculo Gusto. Solo pueden elegirse registros vinculados con destino laboral autorizado en esa misma empresa. Selecciona al destinatario únicamente si verificaste el reparto original, indica el motivo y guarda.
 4. Calcula otra vez. El motor vuelve a validar la identidad, el puesto y cada componente monetario con las reglas existentes. Un destino inválido permanece retenido. No se modifica el reparto de Toast ni se asignan automáticamente las cuentas de sistema. El motivo de traza `nombre_confirmado_por_operador` identifica la decisión explícita; `confirmacion_propina_no_vigente` indica que dejó de ser aplicable.
 
@@ -90,7 +90,7 @@ La decisión está ligada a empresa, ubicación, periodo, SHA-256 del archivo or
 
 ### Trazabilidad y retiro
 
-Cada cambio utiliza el mecanismo de revisión compare-and-swap, cifrado y lectura posterior al guardado ya utilizado por los vínculos. En **Revisar y exportar → Excepciones del periodo → Retirar decisiones de este periodo / historial**, puedes retirar un seguimiento o una confirmación de fila, incluso de un archivo sustituido. El evento queda en `payroll_mapping_audit`; las identidades y equivalencias no se tocan. El historial de la interfaz muestra hasta las últimas 30 revisiones de la sucursal. Retirar no borra el historial ni restaura automáticamente una revisión completa. No borres ni modifiques `gusto_oauth_sessions`.
+Cada cambio utiliza el mecanismo de revisión compare-and-swap, cifrado y lectura posterior al guardado ya utilizado por los vínculos. En **Desarrollo → Revisar y exportar → Historial de decisiones → Retirar decisiones de este periodo / historial**, puedes retirar un seguimiento o una confirmación de fila, incluso de un archivo sustituido. El evento queda en `payroll_mapping_audit`; las identidades y equivalencias no se tocan. El historial de la interfaz muestra hasta las últimas 30 revisiones de la sucursal. Retirar no borra el historial ni restaura automáticamente una revisión completa. No borres ni modifiques `gusto_oauth_sessions`.
 
 ### Archivos de validación histórica
 

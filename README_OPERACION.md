@@ -4,7 +4,7 @@
 
 ## Despliegue
 
-1. Sustituye el contenido del repositorio privado con este ZIP. Conserva `.git`, archivos locales privados y Secrets; no publiques credenciales ni diagnósticos reales. Commit, push, reinicio de Streamlit. El main file es `app.py`.
+1. El repositorio `nomina-toast-gusto` es **público**: todo lo que se sube queda a la vista de cualquiera. Parte siempre de la versión actual de `main` (no sustituyas archivos con un ZIP viejo). Nunca subas credenciales, Secrets, diagnósticos ni CSV reales. Commit, push, reinicio de Streamlit. El main file es `app.py`.
 2. En Streamlit Cloud → Settings → Secrets, agrega `DEVELOPMENT_PASSWORD` con una contraseña fuerte, exclusiva del equipo técnico y distinta de `APP_PASSWORD`. No pongas la contraseña real en el repositorio ni la compartas con operadores. Sin esa configuración, la operación normal funciona y Desarrollo permanece cerrado. Las otras variables permanecen iguales; no ejecutar SQL ni cambiar la clave Fernet.
 3. No ejecutar instancias duplicadas contra las mismas sesiones OAuth durante una prueba. El almacenamiento de mapeos es compartido y las decisiones de prueba se guardan de verdad en Neon. No se cambia Gusto o Toast desde la app.
 
@@ -36,9 +36,19 @@ No se supervisan cambios posteriores a la importación ni se ejecuta payroll en 
 
 ## Comprobación de entrega
 
-- Ejecutar `python -m pytest -q` (o `python -m unittest discover -q`). Las pruebas incluyen protección de Desarrollo, expiración, estados de conexión parcial/antigua, separación de ping y lectura de datos, cola de casos accionables, vista previa aun bloqueada y política de CSV completo.
+- Ejecutar `python -m unittest discover -q` (pytest no viene en `requirements.txt`). En Windows fallan siempre dos pruebas que dependen de Linux (`test_session_paths_isolated` y `test_rotation_and_permissions`). Las pruebas incluyen protección de Desarrollo, expiración, estados de conexión parcial/antigua, separación de ping y lectura de datos, cola de casos accionables, vista previa aun bloqueada y política de CSV completo.
 - En Streamlit: entrar como operador, comprobar que no puede abrir Desarrollo con la contraseña de la app, verificar los dos indicadores con las conexiones reales, analizar periodo y cargar ambos CSV. Corregir una incidencia autorizada y confirmar que la vista cambia automáticamente. Abrir Desarrollo con la contraseña exclusiva, descargar JSON, salir y verificar que vuelve a pedir acceso. Probar un periodo histórico y uno realmente pendiente; nunca volver a importar el procesado.
 - La entrega se probó offline con datos sintéticos y simulaciones de interfaz. No se probaron en este entorno el renderizado real de Streamlit ni la API de producción de Toast/Gusto ni la importación. La aceptación en la instalación privada sigue pendiente.
 
 ### Hotfix de consulta
 Actualizar datos registra el resultado de cada intento antes de recargar la pantalla. Si la consulta falla, se conserva el mensaje y la etapa por sucursal; no se vuelve a intentar automáticamente el mismo periodo. Si el error persiste, descargar el diagnóstico técnico desde Desarrollo → Configuración. Contiene la última consulta, etapas y motivos de verificación, sin credenciales.
+
+### Revisión del 15 de diciembre
+- **Tercera sucursal en Toast.** Toast reporta "Tacos El Franc - Fresno", sin empresa de Gusto. Ya no detiene Actualizar datos: aparece en la barra lateral. Si tiene turnos en el periodo (o no se pueden leer), la descarga se bloquea hasta darla de alta en `GUSTO_COMPANIES` (`toast_payroll.py`) con su empresa y plantilla, y su mínimo en `salario_minimo.py`.
+- **Vista previa sin descarga.** La tabla de Smart Import es estática. El único archivo que se importa sale de **Confirmar nómina**.
+- **Cálculo automático una sola vez.** Si falla, no se repite en cada clic. **Calcular vista previa** o **Actualizar datos** lo vuelven a intentar.
+- **Propinas ambiguas en Preparar nómina** con la evidencia de todos los candidatos, motivo obligatorio y opción de retirar. Las filas ya confirmadas se listan en "Propinas confirmadas a mano en este periodo". Si la descarga está bloqueada, se muestran los motivos.
+- **Propinas en cheque.** Antes de Confirmar nómina se ven, por empresa, las propinas en cheque (`paycheck_tips`), en efectivo (`cash_tips`) y los cargos de servicio, y hay una casilla obligatoria: las propinas en cheque no se entregaron ya en efectivo. En Plaza Bonita se capturaban como Cash Tips: confirma con nómina cómo se entregan antes de importar.
+- **Tarifas.** Bloquean los turnos en un puesto de Gusto que no es por hora o cuya compensación no se puede verificar (salvo asalariados). Las diferencias de tarifa siguen siendo avisos. Nuevo aviso de salario mínimo (no bloquea): `salario_minimo.py` trae 2025 a 2027 y hay que agregar cada año nuevo.
+- **Desarrollo.** Después de 5 intentos fallidos hay que esperar 5 minutos. La contraseña de Desarrollo no puede ser la de la app con otras mayúsculas o espacios.
+- **Secrets.** Si faltan los de Toast o Gusto, la app lo dice al entrar.
