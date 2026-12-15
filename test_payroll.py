@@ -6790,8 +6790,8 @@ class TestSiFallaLaGeneracion(PantallaConToastFalso):
 
     REPORTE = (PantallaConToastFalso.ENCABEZADO_DEL_REPORTE
                + "Ana Prueba,Taquero,8,0,100,0,0,100\n").encode()
-    QUE_HACER = ("Intentalo otra vez; si vuelve a pasar, abre el detalle tecnico de "
-                 "abajo y mandalo a quien administra la herramienta.")
+    QUE_HACER = ("Intentalo otra vez; si vuelve a pasar, abre el detalle tecnico en "
+                 "Configuracion y mandalo a quien administra la herramienta.")
 
     @classmethod
     def setUpClass(cls):

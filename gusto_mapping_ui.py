@@ -174,7 +174,9 @@ def ready_for_period(locations, period, companies):
 def reverse_panel(s,d,location,analysis,actor,key):
     company=location['company']; rev=d['revision']; base=base_config(location)
     rows=pf.reverse_queue(d,base[0],analysis)
-    recommended=sorted([r for r in rows if r['status']=='recommended'],key=lambda r:-(r['suggested']['hours'] or 0))
+    all_recommended=sorted([r for r in rows if r['status']=='recommended'],key=lambda r:-(r['suggested']['hours'] or 0))
+    include_other=st.checkbox('Incluir coincidencias sin actividad en el periodo',key='batch_all_v9_'+company)
+    recommended=[r for r in all_recommended if include_other or analysis is None or r['suggested']['toast_id'] in analysis['people']]
     labels={'recommended':'Coincidencia recomendada','manual':'Revisión manual','missing':'Sin candidato',
             'catalog_issue':'Catálogo Gusto incompleto','saved_unusable':'Vínculo guardado no utilizable','linked':'Vinculado'}
     st.caption('Revisa las coincidencias y marca sólo las que reconoces. No se guarda ninguna automáticamente.')
@@ -201,9 +203,11 @@ def reverse_panel(s,d,location,analysis,actor,key):
                 st.rerun()
             except Exception as e: record_error('mapping_save:'+company,e); gs.show_error(e)
     unresolved=[r for r in rows if r['status'] not in ('linked','recommended')]
+    if not recommended:
+        st.info('No hay coincidencias recomendadas con este filtro. Puedes revisar individualmente.')
     if unresolved:
-        st.markdown('**Otras correspondencias pendientes**')
-        st.dataframe([{'Gusto':r['name'],'Estado':labels[r['status']], 'Candidatos Toast':len(r['candidates']), 'Referencia':gd.Aliases(alias_key()).id(company,'gusto',r['gusto_id'])} for r in unresolved],hide_index=True)
+        with st.expander(f'Otras correspondencias del catálogo ({len(unresolved)})'):
+            st.dataframe([{'Gusto':r['name'],'Estado':labels[r['status']], 'Candidatos Toast':len(r['candidates']), 'Referencia':gd.Aliases(alias_key()).id(company,'gusto',r['gusto_id'])} for r in unresolved],hide_index=True)
     manual=[r for r in rows if r['status'] in ('manual','missing','recommended')]
     if manual:
         with st.expander('Buscar y ligar manualmente desde Gusto'):
@@ -221,8 +225,9 @@ def reverse_panel(s,d,location,analysis,actor,key):
                 try: _save(s,d,location,'employee',g,eid,'Identidad verificada desde Gusto V6',actor,key)
                 except Exception as e: record_error('mapping_save:'+company,e); gs.show_error(e)
     if d['effective']['issues']:
-        st.warning('Hay empleados cuyo catálogo de Gusto impide construir una fila de nómina. Corrige los datos en Gusto y vuelve a analizar.')
-        st.dataframe(d['effective']['issues'],hide_index=True)
+        with st.expander('Catálogo Gusto incompleto'):
+            st.warning('Corrige los datos en Gusto y vuelve a analizar.')
+            st.dataframe(d['effective']['issues'],hide_index=True)
     if not recommended and not unresolved: st.success('Todos los empleados activos de Gusto tienen vínculo utilizable.')
     with st.expander('Ver empleados ya vinculados'):
         st.dataframe([{'Gusto':r['name'],'Toast':d['effective']['employees'].get(r['toast_id'],{}).get('toast_name','')} for r in rows if r['status']=='linked'],hide_index=True)
@@ -275,42 +280,40 @@ def individual_panel(s,d,location,analysis,actor,key,section='all'):
     rates=av.salary_audit(d,analysis); grouped=av.grouped_rates(rates)
     if grouped:
         summary=dash.summarize(d,analysis)
-        c1,c2=st.columns(2)
-        c1.metric('Impacto base neto',f"${summary['net']:,.2f}")
-        c2.metric('Diferencia absoluta',f"${summary['absolute']:,.2f}")
-        st.caption('Estimación Gusto − Toast × horas, sin OT ni primas; no es una deuda salarial confirmada.')
-        st.warning('Corrige el salario o verifica el historial en el sistema correspondiente y vuelve a analizar. No se cambian las tarifas automáticamente.')
-        selected_people=list(dict.fromkeys(r['GUID Toast'] for r in grouped))
-        wage_key='v8_salary_person_'+company
-        if st.session_state.get(wage_key) not in [None]+selected_people: st.session_state.pop(wage_key,None)
-        chosen=st.selectbox('Filtrar diferencias por empleado',[None]+selected_people,format_func=lambda g:'Todos' if g is None else people.get(g,'Sin registro'),key=wage_key)
-        visible=[r for r in grouped if chosen is None or r['GUID Toast']==chosen]
-        if visible:
-            sample=visible[0]
-            st.caption(f"Comparación · {people.get(sample['GUID Toast'],'Sin registro')} · {sample['Horas del turno']:.2f} h · {sample['Puesto Toast']} → {sample['Puesto Gusto']}")
-            x,y,z=st.columns(3)
-            with x: dash.card(st,'Tarifa Toast',f"${sample['Tarifa Toast']}/h" if sample['Tarifa Toast'] is not None else 'No verificable','Turnos recuperados','#2563eb')
-            with y: dash.card(st,'Tarifa Gusto',f"${sample['Tarifa Gusto']}/h" if sample['Tarifa Gusto'] is not None else 'No verificable','Compensación aplicable','#7c3aed')
-            delta=sample.get('Diferencia USD/h')
-            with z: dash.card(st,'Impacto base',f"${float(delta)*sample['Horas del turno']:,.2f}" if delta is not None else 'No calculable','Sin OT ni primas','#b91c1c')
-        st.dataframe([{'Empleado':people.get(r['GUID Toast'],'Sin registro'),'Puesto Toast':r['Puesto Toast'],'Puesto Gusto':r['Puesto Gusto'],'Horas':round(r['Horas del turno'],2),'Turnos':r['Turnos'],'Toast USD/h':r['Tarifa Toast'],'Gusto USD/h':r['Tarifa Gusto'],'Impacto base USD':round(float(r['Diferencia USD/h'])*r['Horas del turno'],2) if r.get('Diferencia USD/h') is not None else None,'Estado':r['Estado']} for r in grouped if chosen is None or r['GUID Toast']==chosen],hide_index=True,width='stretch')
+        st.caption(f"{len(grouped)} casos · Impacto base neto ${summary['net']:,.2f} · absoluto ${summary['absolute']:,.2f}")
+        case=st.selectbox('Diferencia a revisar',list(range(len(grouped))),
+            format_func=lambda i:f"{people.get(grouped[i]['GUID Toast'],'Sin registro')} · {grouped[i]['Puesto Toast']} · {grouped[i]['Horas del turno']:.2f} h",
+            key=f'v9_salary_case_{company}_{rev}')
+        sample=grouped[case]
+        st.caption(f"{sample['Estado']} · {sample['Puesto Toast']} → {sample['Puesto Gusto']}")
+        x,y,z=st.columns(3)
+        with x: dash.card(st,'Tarifa Toast',f"${sample['Tarifa Toast']}/h" if sample['Tarifa Toast'] is not None else 'No verificable','Turno registrado','#2563eb')
+        with y: dash.card(st,'Tarifa Gusto',f"${sample['Tarifa Gusto']}/h" if sample['Tarifa Gusto'] is not None else 'No verificable','Compensación aplicable','#7c3aed')
+        delta=sample.get('Diferencia USD/h')
+        with z: dash.card(st,'Impacto base',f"${float(delta)*sample['Horas del turno']:,.2f}" if delta is not None else 'No calculable','Sin OT ni primas','#b91c1c')
+        st.warning('Verifica la tarifa del periodo en Toast y Gusto. Corrige en el sistema correspondiente y pulsa Analizar periodo de nuevo. La aplicación no cambia salarios.')
+        with st.expander('Ver todas las diferencias salariales'):
+            st.caption('Impacto estimado: (Gusto − Toast) × horas. No es una deuda salarial confirmada; no incluye overtime, primas ni impuestos.')
+            st.dataframe([{'Empleado':people.get(r['GUID Toast'],'Sin registro'),'Puesto Toast':r['Puesto Toast'],'Puesto Gusto':r['Puesto Gusto'],'Horas':round(r['Horas del turno'],2),'Turnos':r['Turnos'],'Toast USD/h':r['Tarifa Toast'],'Gusto USD/h':r['Tarifa Gusto'],'Impacto base USD':round(float(r['Diferencia USD/h'])*r['Horas del turno'],2) if r.get('Diferencia USD/h') is not None else None,'Estado':r['Estado']} for r in grouped],hide_index=True,width='stretch')
     else: st.info('No hay diferencias en los turnos horarios comparables. Los turnos sin identidad o puesto se revisan por separado.')
 
 
-def panel(toast,locations,period=None,nav_slot=None):
-    if not gs.configured(): return False
-    locs=[l for l in locations if l['configured'] and l['company'] in gs.COMPANIES]
+def panel(toast,locations,period=None,summary_slot=None,analyze_slot=None):
+    if not gs.configured():
+        st.info('Gusto no está configurado. El flujo CSV de respaldo sigue disponible.')
+        return False
+    locs=sorted([l for l in locations if l['configured'] and l['company'] in gs.COMPANIES],key=lambda l:gs.COMPANIES[l['company']])
     if not locs: return False
-    st.subheader('2. Centro de control')
-    st.caption('Analiza, resuelve y verifica. Los vínculos confirmados se guardan en Neon.')
     modes=['Gusto + mapeos guardados (recomendado)','CSV locales (respaldo)']
-    with st.expander('Configuración del origen de mapeos',expanded=False):
-        mode=st.radio('Fuente de mapeos',modes,horizontal=True,key='mapping_mode_v5')
+    with st.sidebar:
+        with st.expander('Modo de trabajo',expanded=False):
+            mode=st.radio('Fuente de mapeos',modes,key='mapping_mode_v5')
     managed=mode==modes[0]
     if not managed: st.warning('Modo respaldo: los cambios guardados en Neon NO se aplican a esta corrida.')
     notice=st.session_state.pop('mapping_notice_v5',None)
     if notice: st.success(notice)
-    if st.button('↻ Analizar ambas empresas',key='mapping_refresh_v5',type='primary',width='stretch'):
+    button_host=analyze_slot if analyze_slot is not None else st
+    if button_host.button('Analizar periodo',key='mapping_refresh_v5',type='primary',width='stretch'):
         # One click reads both catalogs and period activity; failures stay separate.
         st.session_state['mapping_analysis_v6']={}
         st.session_state['debug_catalogs_v5']={}
@@ -345,52 +348,15 @@ def panel(toast,locations,period=None,nav_slot=None):
         except Exception as ex:
             record_error('mapping_read:'+c,ex); st.warning(gs.COMPANIES[c]+': no se pudo verificar la revisión o calcular el resumen.')
     st.session_state['v8_verified_analysis']=list(summaries)
-    with st.container(border=True):
-        st.markdown('**Resumen del periodo**')
-        filter_options=['Ambas']+[gs.COMPANIES[l['company']] for l in locs]
-        selected=st.radio('Filtro del resumen',filter_options,horizontal=True,key='v8_summary_filter',label_visibility='collapsed')
-        visible={c:v for c,v in summaries.items() if selected=='Ambas' or gs.COMPANIES[c]==selected}
-        dash.overview(st,visible,len(locs) if selected=='Ambas' else 1)
-        statuscols=st.columns(len(locs))
-        for col,l in zip(statuscols,locs):
-            c=l['company']; d=verified.get(c)
-            with col:
-                dash.flag(st,gs.COMPANIES[c],'blue' if gs.COMPANIES[c]=='BONITA' else 'purple')
-                st.caption(f"Neon · revisión {d['revision']} verificada" if d else 'Neon · sin verificación vigente')
-                if d and d.get('catalog_changes') is not None:
-                    ch=d['catalog_changes']
-                    st.caption(f"Desde la consulta anterior: +{ch['newly_active']} activos · −{ch['no_longer_active']} activos · {ch['changed_jobs_or_rates']} con cambios en puestos/tarifas.")
-        if visible:
-            st.markdown('**Bandeja prioritaria**')
-            st.caption('Selecciona una incidencia para abrir su resolución. Los importes y horas se recalculan después de guardar.')
-            queue=[(c,r) for c,v in visible.items() for r in v['rows']]
-            queue.sort(key=lambda x:(dash.CATEGORIES.index(x[1]['category']),-x[1]['hours']))
-            types=['Todas','Identidad','Puestos','Salarios','Marcajes','Otros controles']
-            kind=st.selectbox('Tipo de incidencia',types,key='v8_queue_filter')
-            allowed={'Identidad':{'identity'},'Puestos':{'jobs'},'Salarios':{'wages'},'Marcajes':{'time'},'Otros controles':{'salaried','unchecked'}}
-            queue=[x for x in queue if kind=='Todas' or x[1]['category'] in allowed[kind]]
-            limit=st.selectbox('Incidencias visibles',[5,10,25,100],key='v8_queue_limit')
-            if not queue: st.caption('No hay incidencias con este filtro.')
-            for n,(c,r) in enumerate(queue[:limit]):
-                a,b,e=st.columns([5,2,2],vertical_alignment='center')
-                a.write(f"{r['name']} · {dash.LABELS[r['category']]}")
-                a.caption(gs.COMPANIES[c]+(' · '+r['title'] if r['category']!='identity' else '')+(f" · Δ base ${r['impact']:,.2f}" if r['category']=='wages' and r['toast_rate'] is not None and r['gusto_rate'] is not None else ''))
-                with b:
-                    dash.flag(st,('CRÍTICA' if r['category'] in ('identity','jobs','wages','time') else 'REVISAR')+f" · {r['hours']:,.2f} h",'red' if r['category'] in ('identity','jobs','wages','time') else 'gray')
-                def open_issue(c=c,r=r):
-                    st.session_state['v8_workspace_company']=c
-                    section={'identity':'Empleados','jobs':'Puestos','wages':'Salarios'}.get(r['category'],'Marcajes y controles')
-                    if 'employee_missing_toast' in r['flags'] or (section=='Puestos' and r['job'] not in {gm.text(j.get('guid')) for j in verified[c]['jobs'] if not j.get('deleted')}): section='Marcajes y controles'
-                    st.session_state['v8_workspace_view']=section
-                    if section=='Empleados':
-                        st.session_state['mapping_emp_v5_'+c]=r['person']
-                        st.session_state['mapping_only_worked_v6_'+c]=True
-                        st.session_state['mapping_show_all_'+c]=False
-                    if section=='Salarios': st.session_state['v8_salary_person_'+c]=r['person']
-                    if section=='Puestos': st.session_state['individual_source_'+c]=(r['person'],r['job'])
-                e.button('Resolver' if r['category'] in ('identity','jobs','wages') else 'Revisar',key=f'v8_issue_{c}_{r["category"]}_{r["person"]}_{r["job"]}_{n}',on_click=open_issue,width='stretch')
-            if len(queue)>limit: st.caption(f'{len(queue)-limit} incidencias adicionales; aumenta el límite o filtra por tipo.')
-    company=st.selectbox('Sucursal de trabajo',[l['company'] for l in locs],format_func=lambda c:gs.COMPANIES[c],key='v8_workspace_company')
+    overview_host=summary_slot if summary_slot is not None else st
+    with overview_host.container():
+        dash.overview(st,summaries,len(locs))
+    if not summaries:
+        st.info('Selecciona el periodo y pulsa Analizar periodo. Aquí aparecerán sólo los pendientes de esta nómina.')
+        return managed
+    options=[l['company'] for l in locs]
+    # A single company filter controls the workspace, not a second independent summary.
+    company=st.radio('Sucursal',options,format_func=lambda c:('Plaza Bonita' if gs.COMPANIES[c]=='BONITA' else 'Gaslamp')+' · '+(str(len(summaries[c]['rows']))+' pendientes' if c in summaries else 'sin analizar'),horizontal=True,key='v9_company')
     location=next(l for l in locs if l['company']==company); key='mapping_snapshot_'+company
     d=verified.get(company)
     if not d:
@@ -401,23 +367,28 @@ def panel(toast,locations,period=None,nav_slot=None):
     analysis=current_analysis(location,period)
     worked=analysis['people'] if analysis is not None else None
     worked_jobs=analysis['jobs'] if analysis is not None else None
-    if analysis is None: st.warning('No hay lectura vigente de turnos para este periodo. Pulsa Analizar ambas empresas.')
+    if analysis is None:
+        st.warning('No hay lectura vigente de turnos de esta sucursal. Pulsa Analizar periodo.')
+        return managed
     pending=gm.employee_queue(d,worked,True)
     pending_jobs=[r for r in eff['job_status'] if r['Estado']!='OK']
-    actor=st.text_input('Operador responsable (se conserva durante esta sesión)',key='mapping_actor',placeholder='Tu nombre para guardar decisiones')
-    if not actor.strip(): st.caption('Introduce tu nombre para habilitar los botones de guardado.')
-    views=['Empleados','Confirmación múltiple','Puestos','Salarios','Marcajes y controles','Avanzado']
-    if nav_slot is not None:
-        with nav_slot.container():
-            view=st.radio('Navegación · resolver incidencias',views,key='v8_workspace_view')
-    else:
-        view=st.radio('Área de resolución',views,horizontal=True,key='v8_workspace_view')
-    st.markdown('### '+view+' · '+gs.COMPANIES[company])
-    if view=='Confirmación múltiple':
-        reverse_panel(s,d,location,analysis,actor,key)
+    # Show one actionable workspace at a time. Counts are grouped cases, not hours.
+    counts=dash.issue_counts(summaries.get(company,{}))
+    views=['Empleados','Puestos','Salarios','Marcajes y controles','Avanzado']
+    labels={'Empleados':f"Empleados ({counts['identity']})",'Puestos':f"Puestos ({counts['jobs']})",'Salarios':f"Salarios ({counts['wages']})",'Marcajes y controles':f"Otros ({counts['other']})",'Avanzado':'Más opciones'}
+    view=st.radio('¿Qué necesitas revisar?',views,format_func=lambda v:labels[v],horizontal=True,key='v9_review_view')
+    st.session_state.setdefault('mapping_actor',st.session_state.get('v9_operator',''))
+    def remember_operator():
+        st.session_state['v9_operator']=st.session_state.get('mapping_actor','')
+    actor=st.text_input('Tu nombre (para guardar decisiones)',key='mapping_actor',placeholder='Nombre del operador',on_change=remember_operator)
     if view=='Empleados':
-        show_all=st.checkbox('Mostrar también los empleados ligados o excluidos',key='mapping_show_all_'+company)
-        only_worked=st.checkbox('Sólo empleados con turnos en este periodo',value=True,disabled=worked is None,key='mapping_only_worked_v6_'+company)
+        batch=st.checkbox('Confirmar varias coincidencias a la vez',key='v9_batch_'+company)
+        if batch:
+            reverse_panel(s,d,location,analysis,actor,key)
+            return managed
+        with st.expander('Buscar otros empleados o corregir vínculos'):
+            show_all=st.checkbox('Mostrar también los empleados ligados o excluidos',key='mapping_show_all_'+company)
+            only_worked=st.checkbox('Sólo empleados con turnos en este periodo',value=True,disabled=worked is None,key='mapping_only_worked_v6_'+company)
         rows=gm.employee_queue(d,worked,False,include_archived=True) if show_all else pending
         if only_worked and worked is not None and not show_all: rows=[r for r in rows if r['GUID Toast'] in worked]
         if not rows: st.success('No hay empleados por revisar con este filtro.')
@@ -428,6 +399,7 @@ def panel(toast,locations,period=None,nav_slot=None):
             guid=st.selectbox('Empleado en Toast',list(by),format_func=lambda g:(by[g]['Toast'] or '(sin nombre actual)')+' · '+(f"{by[g]['hours']:.2f} h · " if by[g]['hours'] is not None else '')+by[g]['Estado']+(' · archivado/no visible' if by[g]['archived'] else ''),key=emp_key)
             r=by[guid]; t=people.get(guid,{}); old=tp.load_employee_map().get(guid,{})
             cands=[x for x in gm.suggestions(t,roster,old.get('gusto_employee_id') or old.get('gusto_employee_id_propuesto','')) if x[1] in idx]
+            cross_evidence=[]
             for other in locs:
                 oc=other['company']
                 if oc==company: continue
@@ -435,14 +407,20 @@ def panel(toast,locations,period=None,nav_slot=None):
                 if od and t:
                     other_idx={x['uuid']:x for x in od['roster'] if gm.active(x)}
                     matches=[(score,eid,why) for score,eid,why in gm.suggestions(t,od['roster']) if score>=40]
-                    if matches: st.info('Posibles coincidencias en '+gs.COMPANIES[oc]+': '+', '.join(gm.name(other_idx[eid])+' ('+why+')' for score,eid,why in matches[:5])+'. Sólo investigación; no se vinculan entre LLCs.')
+                    for score,eid,why in matches[:5]:
+                        if eid in other_idx: cross_evidence.append({'Empresa':gs.COMPANIES[oc],'Empleado':gm.name(other_idx[eid]),'Evidencia':why})
+            if cross_evidence:
+                with st.expander('Posibles coincidencias en otra LLC'):
+                    st.warning('Sólo investigación: no autoriza cambiar la empresa que paga.')
+                    st.dataframe(cross_evidence,hide_index=True)
             historic=[]
             for hc,hd in verified.items():
                 for score,e,why in dash.historical_candidates(t,hd.get('historical',[]),old.get('gusto_employee_id','') if hc==company else ''):
                     historic.append({'Empresa':gs.COMPANIES[hc],'Gusto':gm.name(e),'Estado':'Baja' if e.get('terminated') else 'Onboarding / no activo','Evidencia':why,'Puntos':score})
             if historic:
-                st.warning('Coincidencias históricas: sólo investigación. No autorizan un pago ni un cambio de LLC.')
-                st.dataframe(sorted(historic,key=lambda x:-x['Puntos'])[:10],hide_index=True)
+                with st.expander('Coincidencias históricas · sólo investigación'):
+                    st.caption('No autorizan un pago ni un cambio de LLC.')
+                    st.dataframe(sorted(historic,key=lambda x:-x['Puntos'])[:10],hide_index=True)
             ranked=[i for _,i,_ in cands]; evidence={i:why for _,i,why in cands}
             current=next((i for i,e in idx.items() if r['Código'] and r['Código']==gm.text(e.get('employee_code'))),None)
             options=[None]+ranked+sorted(set(idx)-set(ranked),key=lambda i:gm.name(idx[i]).casefold())
@@ -452,19 +430,22 @@ def panel(toast,locations,period=None,nav_slot=None):
             a,b=st.columns(2)
             with a:
                 with st.container(border=True):
-                    dash.flag(st,'TOAST · ORIGEN','blue'); st.markdown('**'+(r['Toast'] or 'Sin nombre actual')+'**'); st.caption(r['Estado'])
-                    st.caption(f"{r['hours']:.2f} h en el periodo" if r['hours'] is not None else 'Sin análisis de horas')
-                    st.caption('Ref. técnica: '+gd.Aliases(alias_key()).id(company,'toast',guid))
+                    dash.flag(st,'TOAST','blue')
+                    st.markdown('**'+(r['Toast'] or 'Sin nombre actual')+'**')
+                    st.caption(r['Estado'])
+                    st.markdown(f"**{r['hours']:.2f} h** en el periodo" if r['hours'] is not None else 'Sin análisis de horas')
+                    st.caption('Ref. soporte: '+gd.Aliases(alias_key()).id(company,'toast',guid)[-8:])
             with b:
                 with st.container(border=True):
-                    dash.flag(st,'GUSTO · DESTINO','purple')
-                    if suggested:
-                        st.write(gm.name(idx[suggested])); st.caption(evidence.get(suggested,'Vínculo vigente'))
-                        score=next((v for v,e,_ in cands if e==suggested),None)
-                        if score is not None: st.caption(f'{score} puntos de evidencia · no es probabilidad')
-                    else: st.caption('Selecciona manualmente; no hay candidato inequívoco para sugerir.')
-            target=st.selectbox('Vincular con este empleado en Gusto',options,index=options.index(suggested) if suggested in options else 0,
-                format_func=lambda i:'Selecciona un empleado' if i is None else gm.name(idx[i])+' · '+gm.text(idx[i]['employee_code'])+(' · '+evidence[i] if i in evidence else ''),key=select_key)
+                    dash.flag(st,'GUSTO','purple')
+                    target=st.selectbox('Empleado correspondiente',options,index=options.index(suggested) if suggested in options else 0,
+                        format_func=lambda i:'Selecciona un empleado' if i is None else gm.name(idx[i])+' · '+gm.text(idx[i]['employee_code']),key=select_key)
+                    if target:
+                        st.caption(evidence.get(target,'Selección manual · verifica la identidad'))
+                        if target==suggested and target!=current:
+                            st.caption('Coincidencia sugerida. Confirma sólo si es la misma persona.')
+                    else:
+                        st.caption('Busca por nombre en la lista de empleados de esta LLC.')
             payable={r['gusto_employee_id'] for r in eff['template']}
             usable=bool(target and gm.text(idx[target].get('employee_code')) in payable)
             linked_elsewhere=[]
@@ -490,42 +471,44 @@ def panel(toast,locations,period=None,nav_slot=None):
                     try: _save(s,d,location,'employee_exclusion' if action.startswith('Excluir') else 'employee_pending',guid,'',reason,actor,key)
                     except Exception as e: record_error('mapping_save:'+company,e); gs.show_error(e)
             if len(cands)>1:
-                st.caption('Otros candidatos (no se ligan automáticamente)')
-                st.dataframe([{'Empleado Gusto':gm.name(idx[i]),'Evidencia':why,'Puntos':score} for score,i,why in cands],hide_index=True)
+                with st.expander('Ver otras coincidencias'):
+                    st.dataframe([{'Empleado Gusto':gm.name(idx[i]),'Evidencia':why,'Puntos':score} for score,i,why in cands],hide_index=True)
     if view=='Salarios':
         individual_panel(s,d,location,analysis,actor,key,section='wages')
     if view=='Puestos':
         individual_panel(s,d,location,analysis,actor,key,section='jobs')
-        st.markdown('**Equivalencias generales de puestos**')
-        show_jobs=st.checkbox('Mostrar también los puestos ligados',key='mapping_jobs_all_'+company)
-        jr=eff['job_status'] if show_jobs else [r for r in pending_jobs if worked_jobs is None or r['GUID'] in worked_jobs]
-        jr=sorted(jr,key=lambda r:(r['Estado']=='OK',-(worked_jobs or {}).get(r['GUID'],0),r['Puesto Toast']))
-        if not jr: st.success('No hay puestos pendientes.')
-        else:
-            by={r['GUID']:r for r in jr}; job_key='mapping_job_v5_'+company
-            if st.session_state.get(job_key) not in by: st.session_state.pop(job_key,None)
-            guid=st.selectbox('Puesto en Toast',list(by),format_func=lambda g:by[g]['Puesto Toast']+ (f" · {(worked_jobs or {}).get(g,0):.2f} h" if worked_jobs is not None else ''),key=job_key)
-            row=by[guid]; dest=sorted({r['title'].removesuffix(' (Primary)') for r in eff['template']})
-            exact=[v for v in dest if gm.title(v)==gm.title(row['Puesto Toast'])]
-            suggested=row['Destino'] if row['Destino'] in dest else exact[0] if len(exact)==1 else None
-            opts=[None]+dest
-            target=st.selectbox('Puesto equivalente en Gusto',opts,index=opts.index(suggested) if suggested in opts else 0,format_func=lambda i:i or 'Selecciona el puesto',key=f'mapping_job_target_{company}_{guid}_{rev}')
-            if st.button('Confirmar equivalencia de puesto',type='primary',disabled=not actor.strip() or not target,key='mapping_job_link_'+company):
-                try: _save(s,d,location,'job',guid,target,'Equivalencia verificada por el operador en la bandeja V5',actor,key)
-                except Exception as e: record_error('mapping_save:'+company,e); gs.show_error(e)
-            if row['Destino'] and st.button('Dejar puesto pendiente',disabled=not actor.strip(),key='mapping_job_pending_'+company):
-                try: _save(s,d,location,'job_pending',guid,'','Equivalencia retirada por el operador',actor,key)
-                except Exception as e: record_error('mapping_save:'+company,e); gs.show_error(e)
+        with st.expander('Equivalencias generales de puestos'):
+            show_jobs=st.checkbox('Mostrar también los puestos ligados',key='mapping_jobs_all_'+company)
+            jr=eff['job_status'] if show_jobs else [r for r in pending_jobs if worked_jobs is None or r['GUID'] in worked_jobs]
+            jr=sorted(jr,key=lambda r:(r['Estado']=='OK',-(worked_jobs or {}).get(r['GUID'],0),r['Puesto Toast']))
+            if not jr: st.success('No hay puestos pendientes.')
+            else:
+                by={r['GUID']:r for r in jr}; job_key='mapping_job_v5_'+company
+                if st.session_state.get(job_key) not in by: st.session_state.pop(job_key,None)
+                guid=st.selectbox('Puesto en Toast',list(by),format_func=lambda g:by[g]['Puesto Toast']+ (f" · {(worked_jobs or {}).get(g,0):.2f} h" if worked_jobs is not None else ''),key=job_key)
+                row=by[guid]; dest=sorted({r['title'].removesuffix(' (Primary)') for r in eff['template']})
+                exact=[v for v in dest if gm.title(v)==gm.title(row['Puesto Toast'])]
+                suggested=row['Destino'] if row['Destino'] in dest else exact[0] if len(exact)==1 else None
+                opts=[None]+dest
+                target=st.selectbox('Puesto equivalente en Gusto',opts,index=opts.index(suggested) if suggested in opts else 0,format_func=lambda i:i or 'Selecciona el puesto',key=f'mapping_job_target_{company}_{guid}_{rev}')
+                if st.button('Confirmar equivalencia de puesto',type='primary',disabled=not actor.strip() or not target,key='mapping_job_link_'+company):
+                    try: _save(s,d,location,'job',guid,target,'Equivalencia verificada por el operador en la bandeja V5',actor,key)
+                    except Exception as e: record_error('mapping_save:'+company,e); gs.show_error(e)
+                if row['Destino'] and st.button('Dejar puesto pendiente',disabled=not actor.strip(),key='mapping_job_pending_'+company):
+                    try: _save(s,d,location,'job_pending',guid,'','Equivalencia retirada por el operador',actor,key)
+                    except Exception as e: record_error('mapping_save:'+company,e); gs.show_error(e)
     if view=='Marcajes y controles':
         if analysis is not None:
             rows=dash.summarize(d,analysis)['rows']
-            details=[{'Empleado':r['name'],'Puesto':r['title'],'Horas':round(r['hours'],2),'Turnos':r['shifts'],'Estado':dash.LABELS[r['category']], 'Motivo':', '.join(r['flags'])} for r in rows if r['category'] in ('time','salaried','unchecked') or 'employee_missing_toast' in r['flags'] or r['job'] not in {gm.text(j.get('guid')) for j in d['jobs'] if not j.get('deleted')}]
+            details=[{'Empleado':r['name'],'Puesto':r['title'],'Horas':round(r['hours'],2),'Turnos':r['shifts'],'Estado':dash.LABELS[r['category']], 'Motivo':', '.join(r['flags'])} for r in rows if dash.needs_other_review(r)]
             if details: st.dataframe(details,hide_index=True,width='stretch')
             else: st.success('Sin incidencias de marcaje o turnos no comparables en este análisis.')
             st.caption(f"Duplicados descartados: {analysis['duplicate_shifts']} · Eliminados: {analysis['deleted_shifts']}. Asalariados: revisar por separado; no equivalen a tarifas horarias validadas.")
         else: st.info('Analiza el periodo primero.')
     if view=='Avanzado':
-        st.caption(f"Revisión Neon: {rev}. Catálogo consultado: {d['time'].isoformat()}. No modifica Gusto.")
+        st.caption(f"Guardado verificado en Neon · revisión {rev}. Catálogo consultado: {d['time'].isoformat()}. No modifica Gusto.")
+        if d.get('catalog_changes') is not None:
+            ch=d['catalog_changes']; st.caption(f"Desde la consulta anterior: +{ch['newly_active']} activos · −{ch['no_longer_active']} activos · {ch['changed_jobs_or_rates']} cambios de puestos o tarifas.")
         st.dataframe(eff['status'],hide_index=True)
         st.dataframe(eff['job_status'],hide_index=True)
         if eff['unlinked']: st.caption('Empleados activos Gusto sin vínculo Toast'); st.dataframe(eff['unlinked'],hide_index=True)
@@ -556,6 +539,6 @@ def debug_panel(result, period, managed, stale=False, tips_loaded=()):
                     analysis[c]['individual_jobs']=d['effective'].get('individual_jobs',{})
                     analysis[c]['review']=pf.reverse_queue(d,tp.load_employee_map(),p)
             data=gd.dumps(catalogs,result,period,errors,'managed' if managed else 'legacy',st.session_state.get('gusto_calendar_result'),stale,alias_key=alias_key(),run_period=st.session_state.get('debug_run_period_v5'),analysis=analysis)
-            st.download_button('Descargar diagnóstico técnico JSON',data,file_name=f'diagnostico_v8_{period[0]}_{period[1]}.json',mime='application/json',key='debug_v5_json')
+            st.download_button('Descargar diagnóstico técnico JSON',data,file_name=f'diagnostico_v9_{period[0]}_{period[1]}.json',mime='application/json',key='debug_v5_json')
         except Exception as e:
             record_error('debug_export',e); st.error('No se pudo crear el diagnóstico JSON.')

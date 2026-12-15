@@ -182,11 +182,14 @@ def compare_run(result, locations):
 def run_audit_panel(result, locations):
     if not configured():
         return
-    with st.expander('Conciliación salarial de esta corrida (Toast vs Gusto)', expanded=True):
+    with st.expander('Detalle de auditoría salarial final', expanded=False):
         st.caption('Compara los turnos originales usados por el motor con la compensación actual de Gusto cuando su fecha de vigencia cubre el turno. No reconstruye un historial salarial completo. No modifica el cálculo, los CSV ni las primas. Revisa diferencias antes de pagar.')
         if st.button('Actualizar conciliación de esta corrida', key='gusto_refresh_run'):
             with st.spinner('Consultando Gusto…'):
                 result['gusto_run_audit'] = compare_run(result, locations)
+            import gusto_audit_v7
+            result['v7_export_blockers'] = gusto_audit_v7.final_blockers(result, bool(result.get('mapping_v4')))
+            st.rerun()
         data = result.get('gusto_run_audit', {})
         if not data:
             st.warning('Sin verificación salarial de Gusto para esta corrida. Actualiza para comparar.')

@@ -259,3 +259,38 @@ aprobados, 12 omitidos). En este entorno no se instaló Streamlit ni se conectó
 Neon real; falta verificar el render y guardado en la instancia desplegada. Se
 reprodujeron los agregados del JSON real V7 del 14–27 nov 2026 a partir de sus
 incidencias y auditoría salarial ya calculadas (no nueva consulta a Gusto).
+
+## V9 · Nómina en tres pasos (interfaz minimalista)
+
+La pantalla de operación tiene un único selector de periodo y el botón **Analizar
+periodo**, seguido de tres indicadores y tres pestañas: **Revisar incidencias**,
+**Cargar propinas** y **Generar y exportar**. Se conserva el estado de los
+uploaders al cambiar de pestaña, ya que las tres pestañas nativas se ejecutan
+juntas. Los indicadores muestran ambas sucursales; la revisión tiene un solo
+selector de sucursal. El estado de avance no es certificación de pago.
+
+- En Empleados se muestra una correspondencia Toast/Gusto por vez; el selector
+  de destino está en la tarjeta Gusto y la confirmación sigue siendo explícita.
+  La revisión por lotes prioriza empleados con actividad. Los candidatos
+  históricos y de otra LLC son información, no destinos autorizados.
+- En Puestos se conserva la equivalencia individual; el mapeo general queda
+  plegado. En Salarios se muestra un caso a la vez; para corregirlo se debe
+  actualizar el sistema original y volver a analizar. Otros agrupa controles
+  de marcaje y datos no comparables o ausentes del catálogo.
+- Configuración, calendario oficial, tests, modo respaldo, JSON de soporte y
+  herramientas CLI están en el menú lateral, cerrado al inicio. La fecha de
+  pago del calendario local sigue identificada como respaldo. El JSON conserva
+  el esquema `toast-gusto-debug/4`, con `app_version: V9`.
+- Las descargas definitivas siguen condicionadas por los controles V7. Se
+  recalculan los bloqueos de auditoría final y se invalida la descarga si un
+  reporte de propinas presenta problemas. Una corrida parcial se identifica
+  como tal. Las tablas de revisión y los pagos manuales requeridos se conservan.
+- Sin cambios de esquema en Neon, OAuth, motor de cálculo o archivos CSV base.
+  No habilita escritura de nómina en Gusto producción. Los 12 casos omitidos de
+  la suite original y las pruebas de navegador requieren su entorno correspondiente.
+
+Pruebas offline: `python -m unittest discover -q` (437 casos reportados,
+425 aprobados, 12 omitidos, sin errores ni fallos). Las 10 pruebas añadidas
+verifican estados de avance, conteos y estructura de la interfaz. No se pudo
+instalar Streamlit en el entorno de preparación; no se ha validado el render
+real ni la operación contra Neon/Toast/Gusto de producción.

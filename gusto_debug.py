@@ -84,7 +84,7 @@ def public_catalog(c, company, a):
 
 def report(catalogs, result=None, period=None, errors=None, mode=None, calendar=None, stale=False, alias_key=None, run_period=None, analysis=None):
     a=Aliases(alias_key); result=result or {}; errors=errors or {}; period=period or ()
-    out=dict(schema=SCHEMA,app_version='V8',created_at=datetime.now(timezone.utc).isoformat(),
+    out=dict(schema=SCHEMA,app_version='V9',created_at=datetime.now(timezone.utc).isoformat(),
              privacy='Pseudonymous IDs consistent within the Streamlit session; confidential payroll quantities; no names/contact data/raw responses/secrets/free-text notes.',
              period=[str(x) for x in period],mode=mode,stale_run=bool(stale),
              catalogs={c:public_catalog(d,c,a) for c,d in catalogs.items()},

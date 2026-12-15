@@ -48,7 +48,7 @@ class DashboardTests(unittest.TestCase):
     def test_debug_no_names_or_raw_ids(self):
         d=data(old={});p=analysis(entry());p['dashboard']=dash.summarize(d,p);p['historical_count']=1;p['tips_manager_loaded']=True
         out=gd.report({BONITA:gd.capture_catalog(d,{})},period=PERIOD,analysis={BONITA:p})
-        self.assertEqual(out['app_version'],'V8');self.assertTrue(out['preflight'][BONITA]['tips_manager_loaded']);self.assertEqual(out['preflight'][BONITA]['dashboard']['flagged'],'5.0')
+        self.assertEqual(out['app_version'],'V9');self.assertTrue(out['preflight'][BONITA]['tips_manager_loaded']);self.assertEqual(out['preflight'][BONITA]['dashboard']['flagged'],'5.0')
         raw=gd.dumps({},period=PERIOD,analysis={BONITA:p});self.assertNotIn('toast-1',raw);self.assertNotIn('Test Person',raw)
     def test_catalog_changes_session_scope(self):
         before={'scope':['production','company','location'],'roster':[E],'historical':[]}
