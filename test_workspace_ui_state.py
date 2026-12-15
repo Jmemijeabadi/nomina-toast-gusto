@@ -20,6 +20,23 @@ class DevelopmentAccess(unittest.TestCase):
         s={};self.assertTrue(ux.authenticate(s,'developer','developer','operator',NOW));self.assertTrue(ux.unlocked(s,'developer',NOW));self.assertFalse(ux.unlocked(s,'changed',NOW));self.assertFalse(ux.unlocked(s,'developer',NOW+ux.DEV_TTL));self.assertNotIn('developer',str(s))
     def test_wrong_password_and_lock(self):
         s={};ux.authenticate(s,'developer','developer','operator',NOW);self.assertFalse(ux.authenticate(s,'wrong','developer','operator',NOW));self.assertFalse(ux.unlocked(s,'developer',NOW));ux.authenticate(s,'developer','developer','operator',NOW);ux.lock(s);self.assertFalse(ux.unlocked(s,'developer',NOW))
+    def test_password_that_only_differs_in_case_or_spaces_is_not_distinct(self):
+        for secret in ('Operator',' operator ','OPERATOR'):
+            self.assertFalse(ux.valid_password(secret,'operator'),secret)
+        self.assertTrue(ux.valid_password('developer','operator'))
+    def test_lockout_after_repeated_failures(self):
+        s={}
+        for _ in range(ux.MAX_ATTEMPTS): self.assertFalse(ux.authenticate(s,'wrong','developer','operator',NOW))
+        self.assertTrue(ux.locked_out(s,NOW))
+        # Ni la contraseña correcta entra mientras dura la espera; después sí.
+        self.assertFalse(ux.authenticate(s,'developer','developer','operator',NOW+timedelta(minutes=1)))
+        self.assertTrue(ux.authenticate(s,'developer','developer','operator',NOW+ux.LOCKOUT+timedelta(seconds=1)))
+        self.assertFalse(ux.locked_out(s,NOW+ux.LOCKOUT+timedelta(seconds=1)));self.assertNotIn('development_failures',s)
+    def test_missing_secrets_message_before_any_query(self):
+        source=Path(__file__).with_name('app.py').read_text(encoding='utf-8')
+        self.assertIn("('Gusto',gs.configured())",source);self.assertIn("secret('TOAST_CLIENT_SECRET')",source)
+        self.assertLess(source.index('if missing_secrets:'),source.index('with st.sidebar:'))
+        self.assertLess(source.index('\naccess()\n'),source.index('if missing_secrets:'))
     def test_navigation_guard_before_technical_configuration(self):
         source=Path(__file__).with_name('app.py').read_text(encoding='utf-8'); tree=ast.parse(source)
         self.assertIn("NAV=('Preparar nómina','Empleados','Historial','Desarrollo')",source)
@@ -88,6 +105,28 @@ class ActualUIFunctions(unittest.TestCase):
         self.assertEqual(f(object()),locs)
         self.assertEqual(s['toast_unconfigured_locations'],['Sucursal nueva'])
         self.assertEqual(ux.connection_status(s,'Toast',COMPANIES,NOW)[0],'Conectado')
+    def test_shift_read_failure_is_attributed_to_toast_only(self):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, Mock
+        locs=[{'guid':'g1','toast_name':'Bonita','company':A,'configured':True},{'guid':'g2','toast_name':'Gaslamp','company':B,'configured':True}]
+        def read_period(t,l,period):
+            if l['company']==A: raise RuntimeError('Toast 503')
+            return {'people':{},'shifts':[]}
+        def stage_failure(t,l):
+            if l['company']==B: raise RuntimeError('Neon')
+            return {'time':NOW}
+        s={}; err=Mock()
+        ns={'S':s,'C':COMPANIES,'LABEL':{A:'Bonita',B:'Gaslamp'},'ux':ux,'now':lambda:NOW,'st':MagicMock(),'invalidate':lambda:None,'toast':lambda:object(),
+            'tp':SimpleNamespace(set_session_data_dir=lambda d:None),'toast_locations':lambda t:locs,'ui':SimpleNamespace(fetch=stage_failure),
+            'pf':SimpleNamespace(read_period=read_period),'gs':SimpleNamespace(connection_identity=lambda:'id'),'error':err}
+        for c in COMPANIES: ux.record(s,'Gusto',c,True,NOW,'Calendario')
+        self.function('refresh_analysis',ns)(('2026-11-28','2026-12-11'))
+        checks=s['connection_checks']
+        # Bonita: falló la lectura de turnos (Toast); Gusto ya había respondido.
+        self.assertFalse(checks['Toast'][A]['ok']);self.assertTrue(checks['Gusto'][A]['ok'])
+        # Gaslamp: falló empleados y puestos (Toast, Gusto o Neon): no se adivina.
+        self.assertFalse(checks['Toast'][B]['ok']);self.assertFalse(checks['Gusto'][B]['ok'])
+        self.assertEqual(err.call_count,2)
     def test_missing_configured_company_still_stops_the_query(self):
         from types import SimpleNamespace
         from unittest.mock import Mock

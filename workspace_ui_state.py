@@ -5,10 +5,17 @@ import hmac
 
 DEV_TTL=timedelta(minutes=30)
 CONNECTION_TTL=timedelta(minutes=15)
+# Intentos fallidos de la contraseña de Desarrollo por sesión antes de esperar LOCKOUT.
+# Es por sesión de Streamlit: frena los intentos seguidos, no a quien abre otra sesión.
+MAX_ATTEMPTS=5
+LOCKOUT=timedelta(minutes=5)
 
 
 def valid_password(password, app_password):
-    return bool(password and password.strip() and app_password and not hmac.compare_digest(password.encode(),app_password.encode()))
+    """La de Desarrollo no puede ser la de la app ni solo diferir en mayúsculas o espacios."""
+    if not (password and password.strip() and app_password):
+        return False
+    return not hmac.compare_digest(password.strip().casefold().encode(),app_password.strip().casefold().encode())
 
 
 def lock(state):
@@ -16,10 +23,22 @@ def lock(state):
         state.pop(k,None)
 
 
+def locked_out(state,now):
+    until=state.get('development_lockout_until')
+    return bool(until and now<until)
+
+
 def authenticate(state, value, password, app_password, now):
     lock(state)
-    if not valid_password(password, app_password) or not hmac.compare_digest(value.encode(),password.encode()):
+    if locked_out(state,now):
         return False
+    if not valid_password(password, app_password) or not hmac.compare_digest(value.encode(),password.encode()):
+        failures=state.get('development_failures',0)+1
+        state['development_failures']=failures
+        if failures>=MAX_ATTEMPTS:
+            state['development_lockout_until']=now+LOCKOUT; state['development_failures']=0
+        return False
+    state.pop('development_failures',None); state.pop('development_lockout_until',None)
     state['development_auth']=hashlib.sha256(password.encode()).digest()
     state['development_until']=now+DEV_TTL
     return True

@@ -109,9 +109,10 @@ def refresh_analysis(period):
                 S.setdefault('debug_errors_v5',{}).pop('period:'+c,None)
                 S['expert_analysis_stages'][c]='Datos consultados'
         except Exception as e:
-            # The combined operation may fail in either API or Neon. Do not guess which.
-            ux.record(S,'Toast',c,False,now(),'Consulta de nómina no verificada')
-            ux.record(S,'Gusto',c,False,now(),'Consulta de nómina no verificada')
+            # Empleados y puestos lee Toast, Gusto y Neon: no se adivina cuál falló. Si
+            # falló la lectura de turnos, Gusto ya respondió en el paso anterior.
+            failed=('Toast',) if S['expert_analysis_stages'].get(c)=='Consultar turnos de Toast' else ('Toast','Gusto')
+            for system in failed: ux.record(S,system,c,False,now(),'Consulta de nómina no verificada')
             error('period:'+c,e)
 
 
@@ -451,6 +452,7 @@ def require_development():
         value=st.text_input('Contraseña de Desarrollo',type='password')
         if st.form_submit_button('Entrar a Desarrollo',type='primary'):
             if ux.authenticate(S,value,password,secret('APP_PASSWORD'),now()): st.rerun()
+            elif ux.locked_out(S,now()): st.error('Demasiados intentos. Espera unos minutos antes de volver a intentar.')
             else: st.error('Contraseña incorrecta.')
     st.stop()
 
@@ -560,6 +562,9 @@ def compact_pending(found,result,reports,period,actor,blockers):
                 st.write('• '+b.replace('$','\\$'))
             st.caption('Si después de corregir los pendientes sigue bloqueada, pide apoyo a Desarrollo con el diagnóstico.')
 
+missing_secrets=[name for name,ok in (('Gusto',gs.configured()),('Toast',bool(secret('TOAST_CLIENT_ID').strip() and secret('TOAST_CLIENT_SECRET').strip()))) if not ok]
+if missing_secrets:
+    st.error('La conexión de '+' y '.join(missing_secrets)+' no está configurada en los Secrets. Contacta al administrador.'); st.stop()
 if S.get('expert_identity')!=gs.connection_identity():
     invalidate(); S.pop('expert_calendars',None); S.pop('expert_locations',None); S['mapping_analysis_v6']={}; S['expert_identity']=gs.connection_identity(); S.pop('expert_tip_inputs',None); S.pop('expert_historical_detail',None); S.pop('connection_checks',None); S.pop('auto_analysis_period',None)
 notice=S.pop('mapping_notice_v5',None)
