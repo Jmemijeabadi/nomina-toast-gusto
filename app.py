@@ -493,25 +493,31 @@ def compact_person(c,g,found,actor,*,correction=False,job_filter=None):
         if st.button('Guardar puesto',disabled=not dest or not actor.strip(),key=f'compact_job_save_{c}_{g}_{j}'):
             b=av.binding(g,j,linked['uuid'],dest,'Puesto confirmado por nómina'); save(l,d,store,b['kind'],b['source'],b['target'],actor)
 
+def save_tip_decision(found):
+    return lambda c,k,src,tgt,reason,op:save_resolution(c,found,k,src,tgt,reason,op)
+
 def compact_tip(r,found,reports,period,actor):
-    c=r['company']; _,d,a,_,_=found[c]; e=d['effective']
-    st.write(r['employee']+' · '+r['job']+' · '+usd(r['total']))
-    if r['reason'] not in ('nombre_ambiguo','confirmacion_propina_no_vigente'):
-        st.info('Corrige el reparto en Toast y vuelve a cargar el reporte.' if r['reason']=='cuenta_sistema' else 'Verifica el empleado y puesto en Toast y Gusto. Corrige el origen si corresponde y actualiza los datos.')
+    if r['reason'] in ('nombre_ambiguo','confirmacion_propina_no_vigente'):
+        # La misma tarjeta que en Desarrollo: evidencia de TODOS los candidatos (horas y
+        # puestos en Toast, destino en Gusto), motivo obligatorio y la opción de retirar
+        # una confirmación anterior. Antes el operador veía solo a los elegibles, sin horas.
+        exui.tip_panel(r,found,reports,period,actor,save_tip_decision(found))
         return
-    people={gm.text(t.get('guid')):t for t in d['people']}
-    roster={x['uuid']:x for x in d['roster']}; candidates={}
-    for g in r['candidates']:
-        eid=e.get('identity_links',{}).get(g)
-        if g in e['verified'] and eid in roster and g in people and guided.job_options(d,roster[eid]): candidates[g]=eid
-    if not candidates:
-        st.info('Ningún candidato tiene un perfil válido. Vincula primero al empleado o corrige el reparto de Toast.'); return
-    source=ex.row_key(period,reports[c]['digest'],r['row'],reports[c]['rows'][r['row']-2])
-    ref=f'compact_tip_{c}_{r["row"]}_{d["revision"]}_{reports[c]["digest"][:12]}'
-    dest=st.selectbox('¿A quién corresponden estas propinas?',[None,*candidates],format_func=lambda g:'Seleccionar empleado' if g is None else gm.toast_name(people[g])+' → '+gm.name(roster[candidates[g]])+' · '+fmt(a['people'].get(g,0))+' h en Toast',key=ref+'_dest')
-    confirmed=st.checkbox('Verifiqué la persona en el reparto original de Toast.',key=ref+'_check')
-    if st.button('Confirmar destinatario',disabled=not dest or not confirmed or not actor.strip(),key=ref+'_save',type='primary'):
-        save_resolution(c,found,'tip_row',source,ex.canonical([dest,candidates[dest]]),'Operador confirmó destinatario en reparto original de Toast.',actor)
+    st.write(r['employee']+' · '+r['job']+' · '+usd(r['total']))
+    st.info('Corrige el reparto en Toast y vuelve a cargar el reporte.' if r['reason']=='cuenta_sistema' else 'Verifica el empleado y puesto en Toast y Gusto. Corrige el origen si corresponde y actualiza los datos.')
+
+def confirmed_tip_rows(found,result,reports,period,actor):
+    """Filas de propinas que ya entraron al CSV por una confirmación del operador: verlas y retirarlas."""
+    rows=[]
+    for r in result.get('tip_trace',[]):
+        c=r.get('company')
+        if r.get('status')!='csv' or c not in found or c not in reports: continue
+        key=ex.row_key(period,reports[c]['digest'],r['row'],reports[c]['rows'][r['row']-2])
+        if key in found[c][1]['state'].get('tip_rows',{}): rows.append(r)
+    if not rows: return
+    with st.expander(f'Propinas confirmadas a mano en este periodo ({len(rows)})'):
+        st.caption('Cada fila entró al CSV por una confirmación guardada. Si alguna persona está mal, retírala y vuelve a confirmar con la evidencia.')
+        for r in rows: exui.tip_panel(r,found,reports,period,actor,save_tip_decision(found))
 
 def compact_pending(found,result,reports,period,actor,blockers):
     cases=ux.action_cases(found,result,gm,delivery)
@@ -526,12 +532,18 @@ def compact_pending(found,result,reports,period,actor,blockers):
         with st.container(border=True):
             if case['kind']=='person':
                 st.caption('Sin incluir: '+fmt(case['hours'])+' h · '+usd(case['tips'])+' en propinas/cargos')
+                if case.get('reasons'): st.caption('Motivo: '+'; '.join(case['reasons']))
                 compact_person(c,case['person'],found,actor,job_filter=case['jobs'])
             elif case['kind']=='time':
                 st.warning('Corrige el turno abierto de '+case['name']+' en Toast ('+case['date']+'). Después pulsa Actualizar datos.')
             else: compact_tip(case['row'],found,reports,period,actor)
-    if blockers and (not cases or any('integridad' in b.lower() or 'cuadra' in b.lower() or 'verificación final' in b.lower() or 'descansos' in b.lower() for b in blockers)):
-        st.info('Si después de corregir estos pendientes no puedes descargar, solicita apoyo al equipo de Desarrollo.')
+    if blockers:
+        # Sin tarjeta, el operador solo veía "Revisión necesaria" y no sabía qué faltaba.
+        with st.expander('Por qué la descarga sigue bloqueada',expanded=not cases):
+            for b in blockers:
+                for cc in C: b=b.replace(cc,LABEL[cc])
+                st.write('• '+b.replace('$','\\$'))
+            st.caption('Si después de corregir los pendientes sigue bloqueada, pide apoyo a Desarrollo con el diagnóstico.')
 
 if S.get('expert_identity')!=gs.connection_identity():
     invalidate(); S.pop('expert_calendars',None); S.pop('expert_locations',None); S['mapping_analysis_v6']={}; S['expert_identity']=gs.connection_identity(); S.pop('expert_tip_inputs',None); S.pop('expert_historical_detail',None); S.pop('connection_checks',None); S.pop('auto_analysis_period',None)
@@ -868,6 +880,7 @@ with st.container(border=True):
     release_area=st.container()
     if not technical:
         if blockers: compact_pending(found,result,reports,period,actor,blockers)
+        confirmed_tip_rows(found,result,reports,period,actor)
     detail_mode=st.radio('Opciones adicionales',['Vista previa','Resolver pendientes','Análisis y conciliación','Historial de decisiones'],horizontal=True,key='review_detail_mode') if technical else 'Vista previa'
     trace=result.get('tip_trace',[])
     # All details are opt-in; do not render diagnostic tables before the payroll rows.
@@ -895,7 +908,7 @@ with st.container(border=True):
                     c=r['company']
                     key=ex.row_key(period,reports[c]['digest'],r['row'],reports[c]['rows'][r['row']-2])
                     if ((r['reason'] in ('nombre_ambiguo','confirmacion_propina_no_vigente','cuenta_sistema') and any(abs(r[k])>.005 for k in ('cash','non_cash','gratuity'))) or key in found[c][1]['state'].get('tip_rows',{})):
-                        exui.tip_panel(r,found,reports,period,exception_actor,lambda c,k,src,tgt,reason,op:save_resolution(c,found,k,src,tgt,reason,op))
+                        exui.tip_panel(r,found,reports,period,exception_actor,save_tip_decision(found))
     elif detail_mode=='Análisis y conciliación':
         if blockers:
             with st.expander('Motivos técnicos de bloqueo'):

@@ -67,19 +67,24 @@ def action_cases(found,result,gm,delivery):
         if person is None: return False
         e=d['effective']; linked=e.get('identity_links',{}).get(g)
         code=e['employees'].get(g,{}).get('gusto_employee_id')
-        action='Vincular empleado' if not linked else 'Completar perfil en Gusto' if not code else 'Revisar puesto'
         jobs={r['job'] for r in summary['rows'] if r['person']==g and r['category']=='jobs'}
+        # "Revisar puesto" solo cuando el análisis marcó un puesto; si no, el motivo de la
+        # partida retenida (que se muestra en la tarjeta) dice qué falta.
+        action='Vincular empleado' if not linked else 'Completar perfil en Gusto' if not code else 'Revisar puesto' if jobs else 'Revisar destino'
         if linked and code and not jobs:
             jobs={s['toast_job_id'] for s in a['shifts'] if s['toast_id']==g}
         key=('person',c,g)
         if key not in cases:
-            cases[key]={'kind':'person','company':c,'person':g,'jobs':jobs,'hours':0,'tips':0,'label':action+' · '+gm.toast_name(person)+' · '+('Plaza Bonita' if 'bonita' in c else 'Gaslamp')}
+            cases[key]={'kind':'person','company':c,'person':g,'jobs':jobs,'hours':0,'tips':0,'reasons':[],'label':action+' · '+gm.toast_name(person)+' · '+('Plaza Bonita' if 'bonita' in c else 'Gaslamp')}
         return True
     for h in result.get('held_back',[]):
         if delivery.number(h.get('horas')) or delivery.number(h.get('prima')):
             g=h.get('toast_guid'); c=shift_company.get(g)
             if c is None: c=next((cc for cc,(_,d,_,_,_) in found.items() if any(gm.text(t.get('guid'))==g for t in d['people'])),None)
-            if add_person(c,g): cases['person',c,g]['hours']+=float(delivery.number(h.get('horas')))
+            if add_person(c,g):
+                case=cases['person',c,g]; case['hours']+=float(delivery.number(h.get('horas')))
+                motivo=str(h.get('motivo') or '').strip()
+                if motivo and motivo[:1].upper()+motivo[1:] not in case['reasons']: case['reasons'].append(motivo[:1].upper()+motivo[1:])
     for c,(_,d,a,_,_) in found.items():
         for s in a['shifts']:
             g=s['toast_id']

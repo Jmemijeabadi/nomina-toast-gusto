@@ -62,7 +62,7 @@ def setup(data, *, processed=False, loaded=True, cached=True, technical=False):
     ui=SimpleNamespace(snapshot=Mock(return_value=snap),current_revisions=Mock(return_value=rev))
     def invalidate():
         S.pop('expert_run',None);S.pop('expert_approval',None)
-    return dict(NS, technical=technical,actor="Test",compact_pending=Mock(),ZoneInfo=ZoneInfo,ux=ux,record_run_connections=Mock(),render_connection_status=Mock(), st=st,S=S,C=w.COMPANIES,LABEL=w.LABEL,w=w,delivery=delivery,ge=engine,ui=ui,gs=SimpleNamespace(connection_identity=lambda:identity,compare_run=lambda *x:r['gusto_run_audit']),
+    return dict(NS, technical=technical,actor="Test",compact_pending=Mock(),confirmed_tip_rows=Mock(),save_tip_decision=lambda found:Mock(),ZoneInfo=ZoneInfo,ux=ux,record_run_connections=Mock(),render_connection_status=Mock(), st=st,S=S,C=w.COMPANIES,LABEL=w.LABEL,w=w,delivery=delivery,ge=engine,ui=ui,gs=SimpleNamespace(connection_identity=lambda:identity,compare_run=lambda *x:r['gusto_run_audit']),
                 now=lambda:stamp,closed=lambda _:True,period=P,states=ss,reports=reports,issues=[],found={c:(None,{'revision':1,'time':stamp},None,None,None) for c in w.COMPANIES},
                 current=cached,fmt=lambda x:f'{float(x):.2f}',usd=lambda x:f'${float(x):.2f}',flag=lambda *x:None,go=lambda *x:None,invalidate=invalidate,toast=lambda:None,
                 error=Mock(),historical_panel=Mock(),timedelta=__import__('datetime').timedelta)
