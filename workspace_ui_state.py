@@ -1,14 +1,20 @@
-"""Session-only UI helpers. No external writes or payroll calculations."""
+"""UI helpers on session state, plus the app-wide limit of Desarrollo password attempts.
+No external writes or payroll calculations."""
 from datetime import datetime, timedelta
 import hashlib
 import hmac
+import threading
 
 DEV_TTL=timedelta(minutes=30)
 CONNECTION_TTL=timedelta(minutes=15)
-# Intentos fallidos de la contraseña de Desarrollo por sesión antes de esperar LOCKOUT.
-# Es por sesión de Streamlit: frena los intentos seguidos, no a quien abre otra sesión.
+# Intentos fallidos de la contraseña de Desarrollo antes de esperar LOCKOUT. Se cuentan
+# para toda la app (todas las sesiones del proceso), no por sesión: recargar la página o
+# Cerrar sesión no los borra. Solo cuentan los fallos de los últimos LOCKOUT; reiniciar la
+# app en Streamlit los borra.
 MAX_ATTEMPTS=5
 LOCKOUT=timedelta(minutes=5)
+_ATTEMPTS={'failures':[],'until':None}
+_ATTEMPTS_LOCK=threading.Lock()
 
 
 def valid_password(password, app_password):
@@ -23,22 +29,25 @@ def lock(state):
         state.pop(k,None)
 
 
-def locked_out(state,now):
-    until=state.get('development_lockout_until')
+def locked_out(state,now,attempts=None):
+    # state queda por compatibilidad: el bloqueo vive en attempts (por omisión, el de la app).
+    until=(_ATTEMPTS if attempts is None else attempts).get('until')
     return bool(until and now<until)
 
 
-def authenticate(state, value, password, app_password, now):
+def authenticate(state, value, password, app_password, now, attempts=None):
     lock(state)
-    if locked_out(state,now):
-        return False
-    if not valid_password(password, app_password) or not hmac.compare_digest(value.encode(),password.encode()):
-        failures=state.get('development_failures',0)+1
-        state['development_failures']=failures
-        if failures>=MAX_ATTEMPTS:
-            state['development_lockout_until']=now+LOCKOUT; state['development_failures']=0
-        return False
-    state.pop('development_failures',None); state.pop('development_lockout_until',None)
+    attempts=_ATTEMPTS if attempts is None else attempts
+    with _ATTEMPTS_LOCK:
+        if locked_out(state,now,attempts):
+            return False
+        if not valid_password(password, app_password) or not hmac.compare_digest(value.encode(),password.encode()):
+            recent=[t for t in attempts.get('failures',[]) if now-t<LOCKOUT]+[now]
+            if len(recent)>=MAX_ATTEMPTS:
+                attempts['until']=now+LOCKOUT; recent=[]
+            attempts['failures']=recent
+            return False
+        attempts['failures']=[]
     state['development_auth']=hashlib.sha256(password.encode()).digest()
     state['development_until']=now+DEV_TTL
     return True

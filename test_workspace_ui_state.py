@@ -13,6 +13,10 @@ A,B=COMPANIES
 NOW=datetime(2026,12,15,18,tzinfo=timezone.utc)
 
 class DevelopmentAccess(unittest.TestCase):
+    def setUp(self):
+        # El límite de intentos es de toda la app: cada prueba empieza sin fallos previos.
+        ux._ATTEMPTS.update(failures=[],until=None)
+    tearDown=setUp
     def test_distinct_password_required(self):
         for secret in ('','  ','operator'):
             s={};self.assertFalse(ux.authenticate(s,secret,secret,'operator',NOW));self.assertFalse(ux.unlocked(s,secret,NOW))
@@ -31,7 +35,33 @@ class DevelopmentAccess(unittest.TestCase):
         # Ni la contraseña correcta entra mientras dura la espera; después sí.
         self.assertFalse(ux.authenticate(s,'developer','developer','operator',NOW+timedelta(minutes=1)))
         self.assertTrue(ux.authenticate(s,'developer','developer','operator',NOW+ux.LOCKOUT+timedelta(seconds=1)))
-        self.assertFalse(ux.locked_out(s,NOW+ux.LOCKOUT+timedelta(seconds=1)));self.assertNotIn('development_failures',s)
+        self.assertFalse(ux.locked_out(s,NOW+ux.LOCKOUT+timedelta(seconds=1)));self.assertEqual(ux._ATTEMPTS['failures'],[])
+    def test_lockout_survives_logout_reload_and_other_sessions(self):
+        # Cerrar sesión hace S.clear() y recargar abre otra sesión: ninguna de las dos
+        # debe dar otros 5 intentos.
+        s={}
+        for _ in range(ux.MAX_ATTEMPTS): ux.authenticate(s,'wrong','developer','operator',NOW)
+        s.clear(); other={}
+        self.assertTrue(ux.locked_out(s,NOW));self.assertTrue(ux.locked_out(other,NOW))
+        self.assertFalse(ux.authenticate(other,'developer','developer','operator',NOW+timedelta(minutes=1)))
+        # Los intentos de varias sesiones suman al mismo límite.
+        ux._ATTEMPTS.update(failures=[],until=None)
+        for i in range(ux.MAX_ATTEMPTS): ux.authenticate({},'wrong','developer','operator',NOW+timedelta(seconds=i))
+        self.assertTrue(ux.locked_out({},NOW+timedelta(seconds=ux.MAX_ATTEMPTS)))
+    def test_old_failures_expire(self):
+        # Cuatro errores de dedo un día y uno al siguiente no bloquean a quien sí la sabe.
+        s={}
+        for _ in range(ux.MAX_ATTEMPTS-1): ux.authenticate(s,'wrong','developer','operator',NOW)
+        later=NOW+timedelta(days=1)
+        self.assertFalse(ux.authenticate(s,'wrong','developer','operator',later))
+        self.assertFalse(ux.locked_out(s,later))
+        self.assertTrue(ux.authenticate(s,'developer','developer','operator',later))
+    def test_success_clears_previous_failures(self):
+        s={}
+        for _ in range(ux.MAX_ATTEMPTS-1): ux.authenticate(s,'wrong','developer','operator',NOW)
+        self.assertTrue(ux.authenticate(s,'developer','developer','operator',NOW))
+        ux.lock(s);self.assertFalse(ux.authenticate(s,'wrong','developer','operator',NOW))
+        self.assertFalse(ux.locked_out(s,NOW))
     def test_missing_secrets_message_before_any_query(self):
         source=Path(__file__).with_name('app.py').read_text(encoding='utf-8')
         self.assertIn("('Gusto',gs.configured())",source);self.assertIn("secret('TOAST_CLIENT_SECRET')",source)
