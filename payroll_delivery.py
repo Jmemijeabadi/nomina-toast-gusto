@@ -158,13 +158,20 @@ def policy_reasons(result):
     import payroll_workspace as w
     if not result: return ['Genera una vista previa.']
     out=trace_reasons(result)
+    trace_ok=not out
     try:
         if result.get('delivery_policy')!=POLICY or not isinstance(result.get('confirmed_identities'),dict):
             return out+['Vuelve a calcular con la política de CSV completo vigente.']
         identities=result['confirmed_identities']
         out.extend(completeness_reasons(result))
-        out.extend(result.get('problems',[]))
-        if any(a.get('nivel')=='bloquea' for a in result.get('avisos',[])):
+        blocking=[a for a in result.get('avisos',[]) if a.get('nivel')=='bloquea']
+        # El cuadre de tips del motor no descuenta las filas sin destino: con filas pendientes
+        # dice "Faltan $X sin explicar" aunque el detalle por fila cuadre al centavo
+        # (trace_reasons) y esas filas ya bloqueen arriba con su propio mensaje. Solo en ese
+        # caso se omite ese texto; cualquier otro bloqueo del motor sigue apareciendo.
+        explained={a.get('texto') for a in blocking if a.get('tipo')=='cuadre_tips'} if trace_ok and pending_tips(result) else set()
+        out.extend(p for p in result.get('problems',[]) if p not in explained)
+        if any(a.get('texto') not in explained for a in blocking):
             out.append('El motor registró un aviso bloqueante de integridad.')
         # Turnos en una sucursal de Toast que no tiene empresa de Gusto: esas horas no
         # entran a ningún CSV. El aviso también sale si no se pudieron leer sus turnos.

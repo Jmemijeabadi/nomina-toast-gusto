@@ -108,6 +108,13 @@ class DeliveryTests(unittest.TestCase):
     def test_real_integrity_problem_not_waived(self):
         r,_=complete_fixture();r['problems'].append('Unknown issue');self.assertTrue(delivery.policy_reasons(r))
         r,_=complete_fixture();r['avisos'].append(dict(nivel='bloquea',tipo='cuadre_horas',texto='Missing hours'));self.assertTrue(delivery.policy_reasons(r))
+    def test_tip_gap_explained_by_pending_rows_is_not_reported_as_unexplained(self):
+        r,_=fixture(); reasons=delivery.policy_reasons(r)
+        self.assertNotIn('Legacy gap 302.12',reasons); self.assertNotIn('El motor registró un aviso bloqueante de integridad.',reasons)
+        self.assertTrue(any('propinas o cargos sin destino' in x for x in reasons))
+        # Sin filas pendientes el mismo aviso es un problema real y se queda.
+        r,_=complete_fixture(); r['avisos'].append(dict(nivel='bloquea',tipo='cuadre_tips',texto='Gap real')); r['problems'].append('Gap real')
+        reasons=delivery.policy_reasons(r); self.assertIn('Gap real',reasons); self.assertIn('El motor registró un aviso bloqueante de integridad.',reasons)
     def test_unverifiable_gusto_compensation_blocks_unless_salaried(self):
         for status in sorted(delivery.UNVERIFIABLE_RATE):
             r,reports=complete_fixture(); r['gusto_run_audit'][A]['salary'][0]['Estado']=status
@@ -171,3 +178,19 @@ class SingleJobFallback(unittest.TestCase):
             self.assertEqual(w.tip_trace_reasons(r),[])
             self.assertEqual(sum(float(x['custom_earning_distributed_service_charges'] or 0) for rs in r['by_company'].values() for x in rs),5)
             self.assertEqual(snap['individual_jobs'],{})
+            self.assertFalse([a for a in r['avisos'] if a['tipo']=='propina_a_puesto_unico_revisar'])
+
+    def test_unusual_rows_sent_to_the_only_job_are_reported(self):
+        # La ruta del único puesto no aplica las salvaguardas de single_tip_capture_title:
+        # un ajuste negativo o una fila sin horas van al puesto, pero se avisan.
+        esc=Escenario(); self.addCleanup(esc.limpiar)
+        g=esc.empleado('National City','Example','Ana',gusto_id='PB123',job='Runner'); b=esc.empleado('Gaslamp Quarter','Other','Berta',gusto_id='GL123',job='Prep')
+        esc.turno(g,'2026-09-21',horas=8,job='Expo'); esc.turno(b,'2026-09-21',horas=8,job='Prep')
+        reports={A:[dict(employee='Ana Example',job='Expo',hours=8,cash=2,non_cash=10,gratuity=3),dict(employee='Ana Example',job='Expo',hours=0,cash=0,non_cash=-2.5,gratuity=0)],B:[dict(employee='Berta Other',job='Prep',hours=8,cash=1,non_cash=5,gratuity=2)]}
+        with esc.configuracion() as client:
+            snap=dict(employees=tp.load_employee_map(),jobs={('National City','expo'):'Wrong global role'},individual_jobs={},templates=esc._templates,verified={g,b},rosters={A:[dict(employee_code='PB123',jobs=[dict(title='Runner',payment_unit='Hour')])],B:[dict(employee_code='GL123',jobs=[dict(title='Prep',payment_unit='Hour')])]},single_job_fallback=True)
+            r=ge.build(client,date(2026,9,19),date(2026,10,2),reports,mapping_snapshot=snap,complete_csv=True)
+            self.assertEqual(r['tips_placed'],20.5); self.assertTrue(all(t['status']=='csv' for t in r['tip_trace']))
+            found=[a for a in r['avisos'] if a['tipo']=='propina_a_puesto_unico_revisar']
+            self.assertEqual(len(found),1); self.assertEqual(found[0]['nivel'],'accion')
+            self.assertIn('ajuste negativo',found[0]['texto']); self.assertIn('no trae horas',found[0]['texto']); self.assertIn("'Runner'",found[0]['texto'])

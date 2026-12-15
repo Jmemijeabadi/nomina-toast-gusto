@@ -154,6 +154,7 @@ GRUPOS_DE_AVISO = {
     "tips_a_mano":                     "a_mano",
     "tips_sin_dueno":                  "tips",
     "tips_sin_ubicar":                 "tips",
+    "propina_a_puesto_unico_revisar":  "tips",
     "sin_tips_del_pool":               "tips",
     "efectivo_en_puesto_inesperado":   "tips",
     "job_no_existe_en_gusto":          "jobs",
@@ -2226,6 +2227,20 @@ def build(client: ToastClient, start: date, end_inclusive: date,
                         title = unique
                         if method != 'nombre_confirmado_por_operador':
                             method = 'captura_puesto_unico_verificado'
+                        # Esta ruta no aplica las salvaguardas de single_tip_capture_title.
+                        # Va bien (la persona solo tiene ese puesto por hora), pero un
+                        # ajuste negativo, una fila sin horas o un puesto que Toast no
+                        # tiene se dicen, para que nomina lo vea.
+                        rarezas = [texto for cond, texto in (
+                            (min(raw['cash'], raw['non_cash'], raw['gratuity']) < 0, 'trae un ajuste negativo'),
+                            (raw.get('hours', 0) <= 0, 'no trae horas en el reporte'),
+                            (not matching, 'su puesto no existe en Toast')) if cond]
+                        if rarezas and has_money:
+                            avisar("accion", "propina_a_puesto_unico_revisar",
+                                f"${total:,.2f} de tips de '{raw['employee']}' ({raw['job']}, "
+                                f"{location['short']}) {' y '.join(rarezas)}; se pusieron en su "
+                                f"unico puesto por hora de Gusto, '{unique}'. Revisalo en Tips "
+                                f"Manager si no corresponde.")
                     else:
                         title = single_tip_capture_title(titles, employee, guid, raw, role_hours,
                             individual, jobs, location['short'])
