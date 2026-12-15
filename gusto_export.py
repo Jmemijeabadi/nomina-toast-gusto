@@ -1455,32 +1455,45 @@ def build(client: ToastClient, start: date, end_inclusive: date,
         except (OSError, csv.Error, UnicodeError):
             strict_jobs = {}  # no validar puestos si la auditoría no pudo leer el mapa
 
+    def single_verified_hourly_title(person, location):
+        """Use the only authorized hourly destination of a verified employee.
+        Company-scoped; never select between multiple jobs or modify the map.
+        Callers must respect any explicit individual override before using it.
+        """
+        if (mapping_snapshot is None or not mapping_snapshot.get('single_job_fallback')
+                or person not in mapping_snapshot['verified']):
+            return ''
+        m = employee_map.get(person,{})
+        company = next((l['company'] for l in locations if l['configured'] and l['short']==location),None)
+        code = m.get('gusto_employee_id')
+        if not company or not code or m.get('toast_location')!=location or m.get('pendiente') or m.get('excluir'):
+            return ''
+        titles = primary_titles.get((company,code),[])
+        staff = [e for e in mapping_snapshot.get('rosters',{}).get(company,[]) if str(e.get('employee_code') or '').strip()==code]
+        roles = staff[0].get('jobs',[]) if len(staff)==1 else []
+        if (len(titles)==1 and len(roles)==1 and titles[0]
+                and norm(roles[0].get('title'))==norm(titles[0])
+                and str(roles[0].get('payment_unit','')).lower()=='hour'):
+            return titles[0]
+        return ''
+
     def resolve_job_destination(person, job, location, toast_title):
         if mapping_snapshot is not None:
             from gusto_audit_v7 import resolve
             individual = mapping_snapshot.get('individual_jobs',{})
             destination = resolve(individual,job_map,person,job,location,toast_title)
-            # Only the simplified delivery opts in. An explicitly invalid saved
-            # override never falls back. Require exactly one real hourly job,
-            # a verified employee and one valid row in that employee's LLC.
-            if (not destination and mapping_snapshot.get('single_job_fallback')
-                    and (person,job) not in individual and person in mapping_snapshot['verified']):
-                m = employee_map.get(person,{})
-                company = next((l['company'] for l in locations if l['configured'] and l['short']==location),None)
-                code = m.get('gusto_employee_id')
-                if company and code and m.get('toast_location')==location:
-                    titles = primary_titles.get((company,code),[])
-                    staff = [e for e in mapping_snapshot.get('rosters',{}).get(company,[]) if str(e.get('employee_code') or '').strip()==code]
-                    roles = staff[0].get('jobs',[]) if len(staff)==1 else []
-                    if (len(titles)==1 and len(roles)==1 and titles[0]
-                            and norm(roles[0].get('title'))==norm(titles[0])
-                            and str(roles[0].get('payment_unit','')).lower()=='hour'):
-                        name = employees.get(person,{}).get('display') or m.get('toast_name') or person
-                        if toast_title:
-                            unmapped_routed[(location,toast_title,code)] = (name,titles[0])
-                        else:
-                            no_job_ref[(location,code)] = name
-                        return titles[0]
+            # A global mapping may refer to a real job which this employee
+            # doesn't hold. A unique verified employee-owned row is preferable.
+            if (person,job) not in individual:
+                unique = single_verified_hourly_title(person,location)
+                if unique and destination != unique:
+                    m=employee_map[person]; code=m['gusto_employee_id']
+                    name=employees.get(person,{}).get('display') or m.get('toast_name') or person
+                    if toast_title:
+                        unmapped_routed[(location,toast_title,code)]=(name,unique)
+                    else:
+                        no_job_ref[(location,code)]=name
+                    return unique
             return destination
         return job_map.get((location,norm(toast_title)), '')
 
@@ -2200,10 +2213,24 @@ def build(client: ToastClient, start: date, end_inclusive: date,
                 trace['reason'] = 'puesto_no_autorizado' if title else 'puesto_sin_equivalencia'
                 title = titles[0] if len(titles) == 1 and mapping_snapshot is None else ""
                 if mapping_snapshot is not None:
-                    title = single_tip_capture_title(titles, employee, guid, raw, role_hours,
-                        mapping_snapshot.get('individual_jobs',{}), jobs, location['short'])
-                    if title and method != 'nombre_confirmado_por_operador':
-                        method = 'captura_propina_puesto_unico'
+                    individual = mapping_snapshot.get('individual_jobs',{})
+                    # The report identity has already been resolved and verified.
+                    # If the employee has exactly one real hourly row, use that
+                    # same destination for all original money components, even
+                    # a tip-only row. Never override a saved per-role decision.
+                    matching = [j for (loc,j),(_,name) in jobs.items()
+                                if loc==location['short'] and norm(name)==norm(raw['job'])]
+                    unique = (single_verified_hourly_title(guid,location['short'])
+                              if not any((guid,j) in individual for j in matching) else '')
+                    if unique and unique in titles:
+                        title = unique
+                        if method != 'nombre_confirmado_por_operador':
+                            method = 'captura_puesto_unico_verificado'
+                    else:
+                        title = single_tip_capture_title(titles, employee, guid, raw, role_hours,
+                            individual, jobs, location['short'])
+                        if title and method != 'nombre_confirmado_por_operador':
+                            method = 'captura_propina_puesto_unico'
             if not title:
                 trace['status'] = 'sin_destino'
                 if has_money:

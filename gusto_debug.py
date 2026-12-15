@@ -124,9 +124,9 @@ def report(catalogs, result=None, period=None, errors=None, mode=None, calendar=
              unprocessed_companies=result.get('companias_sin_procesar',[]),companies={},
              issue_types=[dict(level=k[0],type=k[1],count=v) for k,v in Counter((r.get('nivel'),r.get('tipo')) for r in result.get('avisos',[])).items()])
     run['tip_delivery']=result.get('tip_delivery','legacy')
-    if result.get('delivery_policy')=='csv_con_pendientes_v1':
+    if result.get('delivery_policy') in ('csv_con_pendientes_v1','csv_completo_v2'):
         import payroll_delivery as delivery
-        run['delivery_policy']=delivery.POLICY
+        run['delivery_policy']=result['delivery_policy']
         run['delivery_pending']={k:number(v) for k,v in delivery.totals(result).items()}
     diag=result.get('diagnostico',{})
     run['engine_settings']={k:diag.get(k) for k in ('semana_laboral_arranca','semana_laboral_confirmada','tope_prima_por_dia','primer_meal_si_pasa_de','segundo_meal_si_pasa_de','columna_de_tips','columna_de_prima','columna_de_gratuity','tips_a_mano_en','tolerancia_horas','tolerancia_tips','reportes_de_tips_recibidos','toast_leido_en','cierre_del_periodo')}

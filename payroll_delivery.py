@@ -1,7 +1,7 @@
-"""Smart Import delivery with explicit outstanding obligations. No external writes.
-The strict legacy gate stays available; this policy is explicit in app.py.
+"""Complete Smart Import delivery with advisory wage differences. No external writes.
+Unassigned obligations are visible in preview, never in a production download.
 """
-from collections import Counter
+from collections import Counter, defaultdict
 from decimal import Decimal, InvalidOperation
 from io import StringIO, BytesIO
 import csv
@@ -9,7 +9,7 @@ import zipfile
 import gusto_export as ge
 from gusto_sync import title
 
-POLICY = 'csv_con_pendientes_v1'
+POLICY = 'csv_completo_v2'
 TIP_FIELDS = ('cash', 'non_cash', 'gratuity')
 HOUR_FIELDS = ('regular', 'overtime', 'doble')
 STATUSES = {'csv','identidad_pendiente','sin_destino','cuenta_no_persona'}
@@ -41,7 +41,9 @@ def totals(result):
 
 def has_pending(result):
     t=totals(result)
-    return bool(t['hour_rows'] or t['tip_rows'] or t['hours'] or t['premium'])
+    return bool(t['hour_rows'] or t['tip_rows'] or t['hours'] or t['premium']
+                or any(number(r.get('tips')) for r in result.get('held_back', []))
+                or any(number(v) for k in ('tips_held','tips_no_persona') for v in (result.get(k) or {}).values()))
 
 
 def balance(result):
@@ -110,23 +112,52 @@ def trace_reasons(result):
     return list(dict.fromkeys(out))
 
 
-def policy_reasons(result):
-    """Identity and actual CSV validity block; differences in rates are informational.
-
-    The only waived engine problem is its old net-tip gap, and only if the
-    independent per-row accounting is valid. Unknown statuses fail closed.
+def completeness_reasons(result):
+    """No source obligation can be removed by a note, or offset by another row.
+    Money reconciles to cents per destination and component in the serialized CSV.
+    Hours retain the engine's existing rounding tolerance; no held time is allowed.
     """
+    out=[]
+    try:
+        t=totals(result)
+        if t['hours'] or t['premium'] or t['hour_rows'] or number(result['hours_excluded']):
+            out.append('Quedan horas o primas sin destino válido. Resuelve el perfil o puesto antes de descargar.')
+        if t['tip_rows'] or any(number(r.get('tips')) for r in result.get('held_back',[])) or any(number(v) for k in ('tips_held','tips_no_persona') for v in (result.get(k) or {}).values()):
+            out.append('Quedan propinas o cargos sin destino válido. Confirma el destinatario o corrige el reporte original.')
+        expected=defaultdict(lambda:[ZERO]*3)
+        actual=defaultdict(lambda:[ZERO]*3)
+        for r in result['tip_trace']:
+            if r['status']=='csv':
+                if not result['confirmed_identities'].get(r.get('toast_guid')):
+                    out.append('Una fila de propinas en el CSV no tiene identidad confirmada.')
+                k=(r['company'],str(r['code']),title(r['title']))
+                for i,f in enumerate(TIP_FIELDS): expected[k][i]+=number(r[f])
+        for c,rows in result['by_company'].items():
+            for r in csv.DictReader(StringIO(ge.csv_de_gusto(rows))):
+                k=(c,r['gusto_employee_id'],title(r['title']))
+                for i,f in enumerate(('cash_tips','paycheck_tips','custom_earning_distributed_service_charges')):
+                    actual[k][i]+=number(r[f])
+        if any(a.quantize(CENT)!=b.quantize(CENT) for k in set(expected)|set(actual) for a,b in zip(expected[k],actual[k])):
+            out.append('Los componentes de propinas por empleado y puesto no coinciden al centavo con el CSV.')
+        if number(result['tips_reported']).quantize(CENT)!=sum((sum(v) for v in actual.values()),ZERO).quantize(CENT):
+            out.append('El total monetario de los CSV no coincide al centavo con Tips Manager.')
+    except (KeyError,TypeError,ValueError,InvalidOperation,OverflowError):
+        out.append('No se pudo comprobar la cobertura completa de la nómina.')
+    return list(dict.fromkeys(out))
+
+
+def policy_reasons(result):
+    """Complete coverage, verified destinations and integrity; wage differences are advisory."""
     import payroll_workspace as w
     if not result: return ['Genera una vista previa.']
     out=trace_reasons(result)
     try:
         if result.get('delivery_policy')!=POLICY or not isinstance(result.get('confirmed_identities'),dict):
-            return out+['Vuelve a calcular con la política de entrega vigente.']
+            return out+['Vuelve a calcular con la política de CSV completo vigente.']
         identities=result['confirmed_identities']
-        # Only waive the legacy tip gap; all other engine problems stay blockers.
-        waived={a.get('texto') for a in result.get('avisos',[]) if a.get('nivel')=='bloquea' and a.get('tipo')=='cuadre_tips'} if not out else set()
-        out.extend(p for p in result.get('problems',[]) if p not in waived)
-        if any(a.get('nivel')=='bloquea' and a.get('texto') not in waived for a in result.get('avisos',[])):
+        out.extend(completeness_reasons(result))
+        out.extend(result.get('problems',[]))
+        if any(a.get('nivel')=='bloquea' for a in result.get('avisos',[])):
             out.append('El motor registró un aviso bloqueante de integridad.')
         if number(result.get('hours_excluded'),nonnegative=True) or result.get('excluidos_con_horas'):
             out.append('Hay registros excluidos con horas; confirma su identidad antes de exportar.')
@@ -134,7 +165,6 @@ def policy_reasons(result):
             out.append('Hay horas o primas pendientes sin empleado vinculado.')
         if any(r.get('toast_guid') and not identities.get(r['toast_guid']) for r in pending_tips(result) if r.get('status')=='identidad_pendiente' or r.get('reason')=='registro_excluido'):
             out.append('Hay empleados identificados en el reporte de propinas que aún no están vinculados.')
-        # A unique candidate without a confirmed identity is not a mere ambiguous report row.
         if any(len(r.get('candidates',[]))==1 and not identities.get(r['candidates'][0]) for r in pending_tips(result) if r['status']!='cuenta_no_persona'):
             out.append('Hay empleados de Tips Manager sin vinculación confirmada.')
         for c in result['by_company']:
@@ -146,7 +176,6 @@ def policy_reasons(result):
             if any(s.get('open') for s in shifts): out.append(f'{c}: turnos abiertos.')
             if any(number(s.get('hours'),nonnegative=True)>0 and not identities.get(s.get('toast_guid')) for s in shifts):
                 out.append(f'{c}: hay empleados con actividad sin vincular.')
-            # Validate every actual output row against current Gusto, not against wage equality.
             key=lambda code,t:(str(code or '').strip(),title(t))
             live=Counter(key(r['Código'],r['Puesto']) for r in reports if r['Estado']=='OK')
             template=result['mapping_v4']['templates'][c]
@@ -155,10 +184,25 @@ def policy_reasons(result):
                 k=key(r['gusto_employee_id'],r['title'])
                 if live[k]!=1 or base.get((str(r['gusto_employee_id']),str(r['title'])))!=(str(r.get('first_name','')),str(r.get('last_name',''))):
                     out.append(f'{c}: el CSV contiene un destino no verificado en el catálogo vigente.'); break
-        # Keep all common structural/engine checks, but avoid the legacy policy's blanket held and salary blockers.
+            # A difference in rates is not a missing destination. Every worked
+            # shift still needs an authorized employee and job in the output.
+            destinations={key(r['gusto_employee_id'],r['title']) for r in result['by_company'][c]}
+            worked=defaultdict(Decimal); written=defaultdict(Decimal)
+            for shift,rate in zip(shifts,rates):
+                h=number(shift.get('hours'),nonnegative=True)
+                if h==0: continue
+                k=key(shift.get('code'),shift.get('gusto_title'))
+                if k not in destinations or live[k]!=1 or shift.get('excluded') or shift.get('pending') or not shift.get('identity_verified') or rate.get('UUID empleado Gusto')!=identities.get(shift.get('toast_guid')):
+                    out.append(f'{c}: hay turnos sin destino laboral verificado en el CSV.')
+                worked[k]+=h
+            for r in csv.DictReader(StringIO(ge.csv_de_gusto(result['by_company'][c]))):
+                k=key(r['gusto_employee_id'],r['title'])
+                written[k]+=sum(number(r[f],nonnegative=True) for f in ('regular_hours','overtime_hours','double_overtime_hours'))
+            if any(abs(worked[k]-written[k])>HOUR_TOL for k in set(worked)|set(written)):
+                out.append(f'{c}: las horas de uno o más destinos no cuadran con sus turnos de origen.')
         out.extend(w.common_reasons(result,complete_csv=True,balances=balance(result)))
     except (KeyError,TypeError,ValueError,InvalidOperation,OverflowError):
-        out.append('No se pudo verificar la integridad de la entrega con pendientes.')
+        out.append('No se pudo verificar la integridad de la entrega completa.')
     return list(dict.fromkeys(out))
 
 
@@ -187,20 +231,16 @@ FIELDS=('Tipo','Empresa','Empleado','Referencia','Puesto','Fila_Tips_Manager','H
 
 
 def delivery_zip(result, period):
-    """Called only after release gate. Defense in depth: do not serialize invalid data."""
+    """Production archive: exactly two complete Smart Import CSVs and notes.
+    Called only after calendar/approval checks in app.py; also reject partial
+    results at the serializer boundary so no bypass can emit pending files.
+    """
     blockers=policy_reasons(result)
     if blockers: raise ValueError('Entrega no válida: '+ '; '.join(blockers))
-    t=totals(result); pending=has_pending(result)
-    report=StringIO(); writer=csv.DictWriter(report,fieldnames=FIELDS); writer.writeheader()
-    numeric={'Horas','Regular','OT','Doble_OT','Primas','Efectivo','Cheque','Cargos','Total_propinas','Fila_Tips_Manager'}
-    for r in pending_rows(result):
-        writer.writerow({k:v if k in numeric else safe_cell(v) for k,v in r.items()})
     out=BytesIO(); mark=ge.marca_del_periodo(*period)
     with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as z:
         for c,rows in result['by_company'].items():
             filename=ge.nombre_de_descarga(c,mark,result.get(ge.CLAVE_HORA_DE_LECTURA))
-            z.writestr(('CON_PENDIENTES_' if pending else '')+filename,ge.csv_de_gusto(rows).encode('utf-8'))
-        z.writestr('NO_IMPORTAR_partidas_pendientes.csv',report.getvalue().encode('utf-8-sig'))
-        heading='ENTREGA CON PARTIDAS PENDIENTES' if pending else 'ENTREGA SIN PARTIDAS RETENIDAS'
-        z.writestr('LEER_ANTES_DE_PROCESAR.txt',heading+'\n'+f'Periodo: {period[0]} a {period[1]}\nHoras en CSV: {result["hours_placed"]}\nHoras pendientes: {t["hours"]}\nPrimas pendientes (h): {t["premium"]}\nPropinas y cargos pendientes (USD, neto): {t["tips"]}\nFilas monetarias pendientes: {t["tip_rows"]}\nImportar únicamente los dos CSV gusto_import (o CON_PENDIENTES_gusto_import) en su respectiva empresa, una sola vez. NO IMPORTAR el reporte de pendientes.\nLos CSV no incluyen partidas sin destino. El responsable debe verificar y atender todas las obligaciones pendientes antes de procesar/pagar; no duplicar importes ya atendidos.\nLas tarifas aplicables, avisos y clasificación laboral requieren revisión por nómina. Gusto conserva sus propias tarifas. No se modifica Gusto desde esta aplicación.\n'+ '\n'.join(str(x) for x in dict.fromkeys([a.get('texto','') for a in result.get('avisos',[]) if a.get('tipo')!='cuadre_tips']+list(result.get('warnings',[]))+list(result.get('revisar',[]))) if x) + '\n\nAVISOS DE TARIFAS (no modifican Gusto):\n' + '\n'.join(f"{c} | {r.get('Empleado Toast','')} | {r.get('Fecha','')} | {r.get('Puesto Toast','')} → {r.get('Puesto Gusto','')} | Toast {r.get('Tarifa Toast','')} / Gusto {r.get('Tarifa Gusto','')} | {r.get('Estado','')}" for c,a in result.get('gusto_run_audit',{}).items() for r in a.get('salary',[]) if r.get('Estado')!='OK' and number(r.get('Horas del turno'))>0))
+            z.writestr(filename,ge.csv_de_gusto(rows).encode('utf-8'))
+        z.writestr('LEER_ANTES_DE_PROCESAR.txt','ENTREGA COMPLETA DE PARTIDAS DE ORIGEN\n'+f'Periodo: {period[0]} a {period[1]}\nHoras en CSV: {result["hours_placed"]}\nPrimas (h): {result["premium_placed"]}\nPropinas y cargos (USD): {result["tips_placed"]}\nSin partidas retenidas. Importar únicamente los dos CSV gusto_import en su respectiva empresa, una sola vez.\nLas tarifas aplicables y avisos requieren revisión de nómina; no se modifica Gusto desde esta aplicación. Los ajustes posteriores en Gusto no son supervisados por esta herramienta.\n'+ '\n'.join(str(x) for x in dict.fromkeys([a.get('texto','') for a in result.get('avisos',[])]+list(result.get('warnings',[]))+list(result.get('revisar',[]))) if x) + '\n\nAVISOS DE TARIFAS (no modifican Gusto):\n' + '\n'.join(f"{c} | {r.get('Empleado Toast','')} | {r.get('Fecha','')} | {r.get('Puesto Toast','')} → {r.get('Puesto Gusto','')} | Toast {r.get('Tarifa Toast','')} / Gusto {r.get('Tarifa Gusto','')} | {r.get('Estado','')}" for c,a in result.get('gusto_run_audit',{}).items() for r in a.get('salary',[]) if r.get('Estado')!='OK' and number(r.get('Horas del turno'))>0))
     return out.getvalue()
