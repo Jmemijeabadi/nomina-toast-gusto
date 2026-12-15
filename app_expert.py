@@ -143,7 +143,7 @@ def historical_panel(period,run):
                 display.append({'Empleado':info['names'].get(r['employee']) or r['employee'],'Puesto':info['job_names'].get(r['job']) or (r['job'] or 'Empleado'), 'Concepto':r['concept'],'Unidad':r['unit'],'Calculado':r['calculated'],'Gusto':r['gusto'],'Diferencia':r['delta'],'Estado':r['status']})
             st.dataframe(display,hide_index=True)
         safe={c:{k:v for k,v in x.items() if k not in ('names','job_names')} for c,x in compared.items()}
-        st.download_button('Descargar conciliación histórica (JSON)',json.dumps({'schema':'toast-gusto-reconciliation/1','period':list(map(str,period)),'companies':safe,'history':cached['data'],'preview_blockers':bool(w.final_reasons(run['result']))},ensure_ascii=False,indent=2),f'conciliacion_{period[0]}_{period[1]}.json',mime='application/json')
+        st.download_button('Descargar conciliación histórica (JSON)',json.dumps({'schema':'toast-gusto-reconciliation/1','period':list(map(str,period)),'companies':safe,'history':cached['data'],'preview_blockers':bool(w.final_reasons(run['result'],complete_csv=True))},ensure_ascii=False,indent=2),f'conciliacion_{period[0]}_{period[1]}.json',mime='application/json')
         st.warning('La coincidencia de conceptos no certifica la nómina: revisa partidas retenidas, diferencias salariales, primas, PTO y clasificación de propinas.')
     except Exception as e: error('historical_comparison',e)
 
@@ -255,7 +255,7 @@ if page=='Configuración':
         analysis[c]={**a,'fresh':True,'tips_manager_loaded':c in run.get('reports',{}),'dashboard':summary,'historical_count':len(d.get('historical',[])),'catalog_changes':d.get('catalog_changes'),'issues':pf.period_issues(d,a),'salary':av.salary_audit(d,a),'individual_jobs':d['effective'].get('individual_jobs',{}),'review':pf.reverse_queue(d,tp.load_employee_map(),a)}
     try:
         payload=debug_report(S.get('debug_catalogs_v5',{}),run.get('result'),period,S.get('debug_errors_v5',{}),'managed',stale=True,alias_key=ui.alias_key(),run_period=S.get('debug_run_period_v5'),analysis=analysis)
-        payload['app_version']='Payroll Workspace RC2 destino de propinas'; payload['workspace']={'companies_verified':list(analysis),'calendar_states':{c:v['state'] for c,v in w.period_state(S.get('expert_calendars',{}),period).items()},'approval_in_session':bool(S.get('expert_approval')),'result_in_session':bool(run)}
+        payload['app_version']='Payroll Workspace RC3 CSV completo'; payload['workspace']={'companies_verified':list(analysis),'calendar_states':{c:v['state'] for c,v in w.period_state(S.get('expert_calendars',{}),period).items()},'approval_in_session':bool(S.get('expert_approval')),'result_in_session':bool(run)}
         st.download_button('Descargar diagnóstico técnico',json.dumps(payload,ensure_ascii=False,indent=2,allow_nan=False),f'diagnostico_workspace_{period[0]}_{period[1]}.json',mime='application/json')
     except Exception as e: error('debug_export',e)
     st.caption('Los mapas CSV del repositorio siguen disponibles en V9 para administración. Gusto permanece en solo lectura.')
@@ -364,7 +364,7 @@ if page=='Resumen':
     stats[2].metric('Reportes de propinas',f'{len(reports)}/2')
     st.caption(f'{summ["people"]} registros con actividad · {fmt(summ["flagged"])} h con alertas · {fmt(summ["unverified"])} h sin comparación horaria')
     st.subheader('Preparar esta nómina')
-    for title,detail,status,tone,target,button in w.next_steps(queue,reports,issues,current,w.final_reasons(run['result']) if current else [],w.pending_period(states)):
+    for title,detail,status,tone,target,button in w.next_steps(queue,reports,issues,current,w.final_reasons(run['result'],complete_csv=True) if current else [],w.pending_period(states)):
         with st.container(border=True):
             a,b=st.columns([3,1],vertical_alignment='center')
             with a:
@@ -443,7 +443,7 @@ with st.container(border=True):
         try:
             with st.spinner('Calculando y conciliando horas, primas y propinas…'):
                 t=toast(); locations=S['expert_locations']; snapshot=ui.snapshot(t,locations)
-                result=ge.build(t,*period,{c:v['rows'] for c,v in reports.items()},companias=set(C),mapping_snapshot=snapshot)
+                result=ge.build(t,*period,{c:v['rows'] for c,v in reports.items()},companias=set(C),mapping_snapshot=snapshot,complete_csv=True)
                 if ui.current_revisions(locations)!=snapshot['revisions']: raise RuntimeError('Mapeos cambiaron.')
                 result['mapping_v4']={k:snapshot[k] for k in ('revisions','templates','issues','cross','identity')}; result['mapping_v4']['period']=tuple(map(str,period))
                 result['gusto_run_audit']=gs.compare_run(result,locations); result['v7_export_blockers']=av.final_blockers(result,True)
@@ -455,7 +455,7 @@ with st.container(border=True):
     if not current:
         if run: st.warning('La vista previa ya no corresponde a las entradas vigentes. Calcula nuevamente.')
         st.stop()
-    result=run['result']; blockers=w.final_reasons(result)
+    result=run['result']; blockers=w.final_reasons(result,complete_csv=True)
     flag('Vista previa con bloqueos' if blockers else 'Cuadre completado · falta aprobación','bad' if blockers else 'good')
     if blockers:
         for reason in blockers: st.error(reason)
@@ -464,8 +464,8 @@ with st.container(border=True):
         def sumcol(k): return sum(float(f.get(k) or 0) for f in fs)
         rows.append({'Empresa':LABEL.get(c,c),'Regular':sumcol('regular_hours'),'OT':sumcol('overtime_hours'),'Doble OT':sumcol('double_overtime_hours'),'Primas (h)':sumcol('missed_break_hours'),'Tips cheque':sumcol('paycheck_tips'),'Tips efectivo':sumcol('cash_tips'),'Cargos':sumcol('custom_earning_distributed_service_charges')})
     st.dataframe(pd.DataFrame(rows),hide_index=True)
-    with st.expander('Cuadre: origen, archivo, retenido y captura manual',expanded=bool(blockers)):
-        st.dataframe([{'Concepto':k,'Origen':v[0],'CSV':v[1],'Retenido / sin destino':v[2],'Manual':v[3],'Diferencia':v[0]-sum(v[1:])} for k,v in w.balance(result).items()],hide_index=True)
+    with st.expander('Cuadre: origen, CSV y partidas pendientes',expanded=bool(blockers)):
+        st.dataframe([{'Concepto':k,'Origen':v[0],'CSV':v[1],'Retenido / sin destino':v[2],'Captura anterior (debe ser 0)':v[3],'Diferencia':v[0]-sum(v[1:])} for k,v in w.balance(result).items()],hide_index=True)
         if result.get('held_back'): st.dataframe(result['held_back'],hide_index=True)
     with st.expander('Propinas: destino por fila de Tips Manager',expanded=bool(blockers)):
         trace=result.get('tip_trace',[])
@@ -489,7 +489,7 @@ with st.container(border=True):
     with st.expander('Detalle de empleados y archivos'):
         for c,fs in result.get('by_company',{}).items(): st.write(LABEL.get(c,c)); st.dataframe(fs,hide_index=True)
     manual=result.get('tips_a_mano_por_renglon') or []; salaried=[s for ss in result.get('gusto_shift_snapshot',{}).values() for s in ss if s.get('salaried')]
-    if manual: st.warning('Captura manual en Gusto pendiente. Estos importes no viajan en el CSV.'); st.dataframe(manual,hide_index=True)
+    if manual: st.error('Resultado anterior con captura manual. Calcula nuevamente; no se puede liberar.'); st.dataframe(manual,hide_index=True)
     if salaried: st.warning('Hay turnos asalariados: valida clasificación, salario del periodo y posibles primas fuera de la comparación horaria.')
     if result.get('avisos') or result.get('warnings') or result.get('revisar') or result.get('mapping_v4',{}).get('cross'):
         with st.expander('Avisos y controles adicionales',expanded=True):
@@ -502,7 +502,7 @@ with st.container(border=True):
         st.stop()
     st.subheader('Aprobar y entregar a Gusto')
     signature=run['sig']; actor=st.text_input('Responsable de revisión',value=S.get('expert_operator_saved',''),key='expert_final_actor')
-    checked=st.checkbox('Revisé horas, primas, propinas, tarifas, clasificación salarial, avisos y partidas manuales. Entiendo que todavía no se ha pagado.',key='expert_check_'+signature)
+    checked=st.checkbox('Revisé horas, primas, propinas, tarifas y avisos. Confirmo que los archivos se importarán antes de los ajustes manuales en Gusto y que todavía no se ha pagado.',key='expert_check_'+signature)
     if st.button('Validar estado en Gusto y aprobar',disabled=bool(blockers) or not checked or not actor.strip() or not w.pending_period(states),type='primary'):
         S.pop('expert_approval',None)
         try:
@@ -511,10 +511,10 @@ with st.container(border=True):
                 if failures or not w.pending_period(latest) or latest!=states: raise RuntimeError('Estado de nómina modificado.')
                 t=toast(); locations=S['expert_locations']; snapshot=ui.snapshot(t,locations)
                 if snapshot['revisions']!=revisions: raise RuntimeError('Revisión modificada.')
-                fresh_result=ge.build(t,*period,{c:v['rows'] for c,v in reports.items()},companias=set(C),mapping_snapshot=snapshot)
+                fresh_result=ge.build(t,*period,{c:v['rows'] for c,v in reports.items()},companias=set(C),mapping_snapshot=snapshot,complete_csv=True)
                 fresh_result['mapping_v4']={k:snapshot[k] for k in ('revisions','templates','issues','cross','identity')}
                 fresh_result['gusto_run_audit']=gs.compare_run(fresh_result,locations)
-                if w.final_reasons(fresh_result) or w.content_signature(fresh_result)!=w.content_signature(result) or ui.current_revisions(locations)!=revisions:
+                if w.final_reasons(fresh_result,complete_csv=True) or w.content_signature(fresh_result)!=w.content_signature(result) or ui.current_revisions(locations)!=revisions:
                     raise RuntimeError('Cambió el resultado o no pudo verificarse.')
                 S['expert_approval']=(signature,actor.strip()); S['expert_approval_at']=now(); S['expert_release_states']=latest
                 st.success('Aprobación de esta sesión registrada. No se ejecutó ningún pago.')
@@ -522,11 +522,10 @@ with st.container(border=True):
             invalidate(); ui.record_error('approve',e); st.error('No se pudo confirmar que el resultado siga vigente. Vuelve a calcular antes de exportar.'); st.stop()
     approved=S.get('expert_approval')==(signature,actor.strip())
     fresh=bool(S.get('expert_approval_at') and now()-S['expert_approval_at']<timedelta(minutes=5) and S.get('expert_release_states')==w.period_state(S['expert_calendars'],period))
-    reasons=w.release_reasons(states=w.period_state(S['expert_calendars'],period),reports=reports,current=current,result=result,approved=approved,checks=checked and bool(actor.strip()),closed=closed(period[1]),fresh=fresh)
+    reasons=w.release_reasons(states=w.period_state(S['expert_calendars'],period),reports=reports,current=current,result=result,approved=approved,checks=checked and bool(actor.strip()),closed=closed(period[1]),fresh=fresh,complete_csv=True)
     if not reasons:
         for col,c in zip(st.columns(2),C):
             with col: st.download_button('Descargar '+LABEL[c],ge.csv_de_gusto(result['by_company'][c]),ge.nombre_de_descarga(c,ge.marca_del_periodo(*period),result.get(ge.CLAVE_HORA_DE_LECTURA)),mime='text/csv',type='primary',width='stretch')
-        if manual:
-            st.download_button('Descargar guía de captura manual de propinas (no importar)',w.manual_csv(result),f'captura_manual_{period[0]}_{period[1]}.csv',mime='text/csv',width='stretch')
-        st.caption('Importa los archivos en Gusto, registra las partidas manuales, verifica los resultados y aprueba el pago en Gusto. La aprobación local no equivale a pago.')
+        st.warning('Importa una sola vez, antes de los ajustes de Tany. No reimportes sobre un borrador modificado sin revisar los importes: podrías sobrescribir cambios o duplicar pagos.')
+        st.caption('Ambos CSV incluyen las propinas y cargos preparados de Toast. Revisión, ajustes y procesamiento se realizan en Gusto. La aprobación local no equivale a pago.')
     else: st.caption('Exportación no disponible: '+ ' · '.join(reasons[:3]))

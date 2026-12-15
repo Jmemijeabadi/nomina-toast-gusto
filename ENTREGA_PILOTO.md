@@ -67,3 +67,22 @@ La consulta usa el `payroll_show()` existente, con el mismo vault de Neon y el m
 - Las diferencias de propinas contra Gusto procesado se identifican como variaciones históricas a verificar, no como ajustes confirmados ni fallos demostrados. El control de integridad de Toast y los bloqueos de exportación permanecen. No se escribe ni se procesa payroll en Gusto; no reimportar sobre modificaciones manuales sin revisión del operador.
 - Prueba de aceptación: instalar sobre RC1, mismo `app_expert.py`, Secrets y Neon. Analizar 19 sep–2 oct 2026 con los mismos dos CSV. En Revisar y exportar comprobar traza por fila, cuadre de importes, destinos recuperados y bloqueos. La referencia RC1 es $29,772.88 asignados, 3,568.10 h asignadas y 395.07 h retenidas. A partir de los datos anonimizados, nueve filas por $2,469.68 parecen candidatas; falta verificar el nombre legal y el destino en ejecución real. El objetivo no es igualar los tips históricos. No exportar ni pagar un periodo procesado.
 - Tras comprobar esta ruta, probar una nómina pendiente con Tany, resolver las obligaciones restantes y revisar el borrador antes de Run. La lectura del borrador no está integrada aún. No liberar una nómina bloqueada. 529 pruebas locales contabilizadas, 517 aprobadas, 12 omitidas, sin fallos; sin prueba de conexión real en esta compilación.
+
+## RC3 — alcance definitivo: dos CSV completos
+
+Esta sección reemplaza las instrucciones de captura manual de Plaza Bonita de las entregas anteriores. El punto de entrada soportado para esta entrega es `app_expert.py`. No usar el `app.py` legacy para este flujo.
+
+- La vista previa y la verificación final llaman al motor con `complete_csv=True`. Ambas empresas incluyen los importes de Toast asignados en `paycheck_tips`, `cash_tips` y `custom_earning_distributed_service_charges`, sin mezclarlos. No se emite una guía de captura manual de propinas. Se conserva el modo legacy únicamente para compatibilidad con otros consumidores y pruebas.
+- Se mantienen los encabezados, orden, IDs y títulos de las plantillas de Gusto. No cambia la lógica de turnos, tarifas, primas, identidades, destinos, conexión ni almacenamiento. `missed_break_hours` permanece en horas; no duplicar el pago en `custom_earning_meal_break_violation`.
+- Se exige política `csv_completo`, cero captura manual y trazabilidad disponible antes de liberar. No se permite reutilizar una corrida anterior con la política legacy. No se eliminan los controles de horas, primas, partidas retenidas, salarios, duplicidad, revisión y vigencia. Una vista previa con bloqueos no es un CSV autorizado para importar.
+- La importación se realiza una vez en el payroll pendiente correcto, antes de los ajustes manuales de Tany. No reimportar sobre importes ya ajustados ni capturar por segunda vez las propinas incluidas. Los importes originales de Toast no sustituyen la obligación de revisar y clasificar correctamente los pagos antes del Run.
+- La conciliación histórica es evidencia técnica opcional; los ajustes posteriores y el procesamiento de pagos quedan en Gusto. No se agrega escritura ni supervisión del borrador por API.
+
+### Aceptación de entrega
+
+1. Conservar Secrets y mapeos Neon; desplegar `app_expert.py` desde el proyecto completo.
+2. Elegir un periodo cerrado con payroll regular pendiente para ambas empresas; analizar, cargar los dos reportes y calcular. Resolver solo las excepciones del periodo, sin eliminar obligaciones para liberar archivos.
+3. Verificar que el diagnóstico indique `tip_delivery: csv_completo`, `tips_a_mano: 0` y `tips_placed` igual al importe preparado de ambas empresas. Comprobar cash, paycheck y service charges por destino; no interpretar este control como coincidencia obligatoria con el histórico.
+4. Aprobar únicamente sin bloqueos; descargar dos CSV. Importar en la empresa y periodo correspondientes y comprobar aceptación del formato y los importes antes de ajustar. Tany revisa y ejecuta Run en Gusto. La aplicación no procesa pagos.
+
+La entrega local no certifica aceptación real de Smart Import: las pruebas son offline con plantillas existentes y empleados sintéticos. Es necesaria una prueba de aceptación de importación por el operador; no hay acceso directo al Gusto de producción desde el entorno de desarrollo. El periodo 2026-11-28 a 2026-12-11 ya estaba procesado en el último diagnóstico y no debe reimportarse.

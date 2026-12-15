@@ -111,7 +111,7 @@ def compare(result, histories, rosters, aliases, period):
             delta=a-b; tol=Decimal('.01')
             status='Coincide' if abs(delta)<=tol else 'Diferencia por revisar'
             if abs(delta)>tol:
-                if c in ge.TIPS_A_MANO and label in ('Paycheck Tips','Cash Tips','Service Charges'):
+                if c in ge.manual_tip_companies(result) and label in ('Paycheck Tips','Cash Tips','Service Charges'):
                     status='Revisar clasificación manual de propinas'
                 elif label in ('Tips + cargos','Paycheck Tips','Cash Tips','Service Charges'):
                     status='Variación histórica; verificar ajuste de propinas'

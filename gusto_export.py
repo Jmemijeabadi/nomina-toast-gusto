@@ -26,8 +26,9 @@ Fuentes de cada columna:
       pooling". El nonCashTips de la API es PRE-pool y no sirve: en Gaslamp
       27 de 31 personas cobran algo distinto de lo que registraron, y en
       National City 32 personas de cocina cobran con cero en la API.
-      En las empresas de TIPS_A_MANO (hoy Plaza Bonita) las tres van vacias:
-      Tany captura a mano en Gusto los tips y la gratuity.
+      El workspace usa complete_csv=True: las tres columnas se preparan en
+      ambos archivos. El modo legacy conserva TIPS_A_MANO para consumidores
+      anteriores, no para la entrega del workspace.
 
 Reglas duras:
   - Una columna sin dato calculado va VACIA, nunca "0.0". En Smart Import los
@@ -239,6 +240,11 @@ PUESTOS_CON_EFECTIVO = {
 # pantalla lo lista por persona y puesto, con los nombres de Gusto, para
 # capturarlo.
 TIPS_A_MANO = {"tacos-franc-bonita-llc"}
+
+
+def manual_tip_companies(result: dict) -> set:
+    """Route according to the policy used for this particular result."""
+    return set() if result.get("tip_delivery") == "csv_completo" else set(TIPS_A_MANO)
 
 # La prima de meal nunca se escribe como monto: ver el docstring.
 MEAL_PREMIUM_COLUMN = "missed_break_hours"
@@ -1411,7 +1417,7 @@ def _veredicto_del_cuadre(salida: dict, periodo: str, con_registro: bool,
 
 
 def build(client: ToastClient, start: date, end_inclusive: date,
-          tip_reports: dict, companias: set | None = None, mapping_snapshot: dict | None = None) -> dict:
+          tip_reports: dict, companias: set | None = None, mapping_snapshot: dict | None = None, *, complete_csv: bool = False) -> dict:
     """Arma las filas del CSV de Gusto por empresa.
 
     `companias`: si se da, solo se procesan esas empresas — normalmente las que
@@ -1421,9 +1427,12 @@ def build(client: ToastClient, start: date, end_inclusive: date,
     Lo que NO se hace es generar el archivo de una empresa sin su reporte: saldria
     con las columnas de tips vacias, y si alguien lo sube a Gusto pensando que
     esta completo, esa gente cobra sin sus tips esa quincena y nadie se entera.
-    En las de TIPS_A_MANO esas columnas van vacias a proposito, pero el reporte
-    se sigue pidiendo: de ahi sale la lista de lo que se captura.
+    complete_csv=True incorpora las propinas y cargos de ambas empresas en
+    el CSV. False conserva el flujo anterior de captura manual de TIPS_A_MANO.
     """
+    # El workspace de entrega solicita ambos CSV completos. El modo anterior
+    # se conserva para los consumidores legacy, sin modificar su politica.
+    manual_companies = set() if complete_csv else set(TIPS_A_MANO)
     # Cuando se leyo Toast, en hora de California. Se toma ANTES de leer: lo que
     # alguien corrija en Toast despues de este momento puede no venir en el
     # archivo, y lo de antes viene seguro.
@@ -2175,7 +2184,7 @@ def build(client: ToastClient, start: date, end_inclusive: date,
                 if has_money:
                     tips_unresolved.append((location["short"], raw["employee"], raw["job"], total))
                 continue
-            trace.update(title=title, status="captura_manual" if company in TIPS_A_MANO else "csv", reason=method)
+            trace.update(title=title, status="captura_manual" if company in manual_companies else "csv", reason=method)
             cell = tips_by_cell[(company, identity, title)]
             cell["cash"] += raw["cash"]
             cell["non_cash"] += raw["non_cash"]
@@ -2240,7 +2249,7 @@ def build(client: ToastClient, start: date, end_inclusive: date,
                        + ", ".join(sorted(esperados)))
         else:
             detalle = "en esa empresa no se reparte efectivo a ningun puesto"
-        if company in TIPS_A_MANO:
+        if company in manual_companies:
             que_pasa = ("Esos tips se capturan a mano, asi que el monto no va en "
                         "el archivo; antes de capturarlo conviene revisar")
         else:
@@ -2295,7 +2304,7 @@ def build(client: ToastClient, start: date, end_inclusive: date,
                 # trae asi. En las empresas de TIPS_A_MANO no se escriben: van a
                 # la lista de lo que se captura a mano, con el nombre y el title
                 # de Gusto.
-                if company in TIPS_A_MANO:
+                if company in manual_companies:
                     cheque = tip.get("non_cash", 0.0)
                     efectivo = tip.get("cash", 0.0)
                     gratuity = tip.get("gratuity", 0.0)
@@ -3350,7 +3359,7 @@ def build(client: ToastClient, start: date, end_inclusive: date,
         "columna_de_tips": NON_CASH_TIPS_COLUMN,
         "columna_de_prima": MEAL_PREMIUM_COLUMN,
         "columna_de_gratuity": "custom_earning_distributed_service_charges",
-        "tips_a_mano_en": sorted(TIPS_A_MANO),
+        "tips_a_mano_en": sorted(manual_companies),
         "tolerancia_horas": TOLERANCIA_HORAS,
         "tolerancia_tips": TOLERANCIA_TIPS,
         "reportes_de_tips_recibidos": {
@@ -3404,7 +3413,8 @@ def build(client: ToastClient, start: date, end_inclusive: date,
             "identity_verified": bool(mapping_snapshot is not None and row["employee_guid"] in mapping_snapshot["verified"]),
         })
 
-    return {"by_company": output, "problems": sorted(set(problems)),
+    return {"tip_delivery": "csv_completo" if complete_csv else "legacy",
+            "by_company": output, "problems": sorted(set(problems)),
             "gusto_shift_snapshot": dict(gusto_shift_snapshot),
 
             "revisar": sorted(set(revisar)),

@@ -122,6 +122,7 @@ def report(catalogs, result=None, period=None, errors=None, mode=None, calendar=
              issue_counts={k:len(result.get(k) or []) for k in ('problems','warnings','revisar','held_back','excluidos_con_horas','descansos_sin_clasificar','explicaciones_incompletas')},
              unprocessed_companies=result.get('companias_sin_procesar',[]),companies={},
              issue_types=[dict(level=k[0],type=k[1],count=v) for k,v in Counter((r.get('nivel'),r.get('tipo')) for r in result.get('avisos',[])).items()])
+    run['tip_delivery']=result.get('tip_delivery','legacy')
     diag=result.get('diagnostico',{})
     run['engine_settings']={k:diag.get(k) for k in ('semana_laboral_arranca','semana_laboral_confirmada','tope_prima_por_dia','primer_meal_si_pasa_de','segundo_meal_si_pasa_de','columna_de_tips','columna_de_prima','columna_de_gratuity','tips_a_mano_en','tolerancia_horas','tolerancia_tips','reportes_de_tips_recibidos','toast_leido_en','cierre_del_periodo')}
     run['cross_company_candidates_count']=len(result.get('mapping_v4',{}).get('cross',[]))
