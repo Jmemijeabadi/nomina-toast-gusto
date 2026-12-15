@@ -122,7 +122,7 @@ def case_people(summary):
 
 def content_signature(result):
     """Compare outputs and audit evidence, ignoring retrieval timestamps."""
-    keys=('tips_a_mano_por_renglon','held_back','hours_excluded','descansos_sin_clasificar','explicaciones_incompletas','horas_de_toast','reparto_distinto','gusto_shift_snapshot','avisos','warnings','revisar','problems','turnos_tocados_despues_del_cierre','excluidos_con_horas','tips_held','tips_no_persona','companias_sin_procesar')
+    keys=('tip_trace','tips_a_mano_por_renglon','held_back','hours_excluded','descansos_sin_clasificar','explicaciones_incompletas','horas_de_toast','reparto_distinto','gusto_shift_snapshot','avisos','warnings','revisar','problems','turnos_tocados_despues_del_cierre','excluidos_con_horas','tips_held','tips_no_persona','companias_sin_procesar')
     evidence={k:result.get(k) for k in keys}
     evidence['mapping']={k:result.get('mapping_v4',{}).get(k) for k in ('revisions','templates','issues','cross','identity')}
     audits={c:{k:r.get(k) for k in ('salary','reports','missing','error')} for c,r in result.get('gusto_run_audit',{}).items()}
@@ -187,9 +187,48 @@ def manual_csv(result):
     return out.getvalue()
 
 
+def tip_trace_reasons(result):
+    """Compare source components to the actual destination, not only net totals.
+    Existing snapshots without trace still follow the original release gates.
+    """
+    if 'tip_trace' not in result: return []
+    from gusto_sync import title
+    errors=[]; expected=defaultdict(lambda:[Decimal(0)]*3); actual=defaultdict(lambda:[Decimal(0)]*3)
+    def n(v):
+        x=Decimal(str(v if v not in (None,'') else 0))
+        if not x.is_finite(): raise ValueError()
+        return x
+    try:
+        seen=set(); source=Decimal(0)
+        for r in result['tip_trace']:
+            c=r['company']; key=(c,r['row']); values=[n(r[k]) for k in ('cash','non_cash','gratuity')]; source+=sum(values)
+            if key in seen or c not in result['by_company'] or abs(sum(values)-n(r['total']))>Decimal('.01'):
+                errors.append('Trazabilidad de propinas: fila duplicada, empresa o importe incoherente.')
+            seen.add(key)
+            if r['status'] in ('csv','captura_manual'):
+                if (r['status']=='captura_manual')!=(c in ge.TIPS_A_MANO) or not r['code'] or not title(r['title']):
+                    errors.append('Trazabilidad de propinas: destino no válido.')
+                k=(c,r['code'],title(r['title']))
+                for i,v in enumerate(values): expected[k][i]+=v
+        for c,rows in result['by_company'].items():
+            for r in rows:
+                k=(c,r['gusto_employee_id'],title(r['title']))
+                for i,col in enumerate(('cash_tips','paycheck_tips','custom_earning_distributed_service_charges')): actual[k][i]+=n(r.get(col))
+        for r in result.get('tips_a_mano_por_renglon',[]):
+            k=(r['company'],r['gusto_employee_id'],title(r['puesto']))
+            for i,col in enumerate(('efectivo','cheque','gratuity')): actual[k][i]+=n(r[col])
+        if abs(source-n(result['tips_reported']))>Decimal('.01'): errors.append('Trazabilidad de propinas: no cuadra el total del reporte.')
+        for k in set(expected)|set(actual):
+            if any(abs(a-b)>Decimal('.01') for a,b in zip(expected[k],actual[k])):
+                errors.append(f'{LABEL.get(k[0],k[0])}: una o más partidas de propinas no coinciden con su destino preparado.')
+    except (KeyError,TypeError,ValueError,InvalidOperation,OverflowError):
+        errors.append('No se pudo verificar la trazabilidad de propinas.')
+    return list(dict.fromkeys(errors))
+
+
 def final_reasons(result, expected=COMPANIES):
     if not result: return ['Genera una vista previa.']
-    out=list(result.get('problems') or [])+audit.final_blockers(result,True)+output_reasons(result)
+    out=list(result.get('problems') or [])+audit.final_blockers(result,True)+output_reasons(result)+tip_trace_reasons(result)
     if any(a.get('nivel')=='bloquea' for a in result.get('avisos',[])): out.append('El motor registró un aviso bloqueante.')
     if any(a.get('tipo')=='semana_sin_confirmar' for a in result.get('avisos',[])): out.append('La semana laboral no está confirmada.')
     if set(result.get('by_company',{}))!=set(expected): out.append('Falta una empresa en la corrida.')

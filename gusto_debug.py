@@ -127,6 +127,11 @@ def report(catalogs, result=None, period=None, errors=None, mode=None, calendar=
     run['cross_company_candidates_count']=len(result.get('mapping_v4',{}).get('cross',[]))
     run['tips_held_total']=number(sum(result.get('tips_held',{}).values()))
     run['tips_nonperson_total']=number(sum(result.get('tips_no_persona',{}).values()))
+    run['tip_trace']=[dict(company=r['company'],row=r['row'],employee=a.id(r['company'],'tip_name',r['employee']),
+        job=job_title(r['job']),hours=number(r['hours']),amounts={k:number(r[k]) for k in ('cash','non_cash','gratuity','total')},
+        candidates=[a.id(r['company'],'toast',g) for g in r['candidates']],toast_id=a.id(r['company'],'toast',r['toast_guid']),
+        code=a.id(r['company'],'code',r['code']),title=job_title(r['title']),status=r['status'],reason=r['reason'])
+        for r in result.get('tip_trace',[])]
     # Engine's short names are mapped explicitly, not inferred from identities.
     short_to_company={'National City':'tacos-franc-bonita-llc','Gaslamp Quarter':'tacos-franc-gaslamp-llc'}
     for c in sorted(set(result.get('by_company',{}))|set(result.get('gusto_shift_snapshot',{}))):

@@ -293,6 +293,34 @@ def norm(value: str) -> str:
 # pero en vez de decir lo obvio levanto 157 avisos de "no se pudieron ubicar
 # los tips de X", uno por persona, que no ayudaban a nada.
 
+def tip_identity(candidates, employees, verified, worked, role_hours, raw):
+    """Exact-name matches only. A historical duplicate is resolved only with
+    an existing verified link, exact legal name, matching positive period/job
+    hours and no period shifts at all on every other archived record.
+    No map is created and no historical Gusto amount is used.
+    """
+    candidates = sorted(candidates)
+    if len(candidates) == 1:
+        return candidates[0], "nombre_exacto"
+    if not candidates:
+        return None, "nombre_no_encontrado"
+    hours = raw.get("hours", 0)
+    if hours <= 0 or any(raw[k] < 0 for k in ("cash", "non_cash", "gratuity")):
+        return None, "nombre_ambiguo"
+    eligible = []
+    for guid in candidates:
+        e = employees[guid]
+        legal = norm(f"{e.get('first_name_legal', '')} {e.get('last_name', '')}")
+        if (guid in verified and e.get("gusto_employee_id") and not e.get("pendiente")
+                and not e.get("excluir") and not e.get("deleted")
+                and legal == norm(raw['employee'])
+                and abs(role_hours.get((guid, norm(raw['job'])), 0) - hours) <= .02
+                and all(employees[g].get("deleted") and g not in worked
+                        for g in candidates if g != guid)):
+            eligible.append(guid)
+    return (eligible[0], "nombre_legal_y_horas_puesto") if len(eligible)==1 else (None, "nombre_ambiguo")
+
+
 def tokens_de_nombre(nombre: str) -> frozenset:
     """Las palabras de un nombre, sin acentos ni mayusculas, para comparar."""
     texto = unicodedata.normalize("NFKD", nombre or "")
@@ -2027,6 +2055,15 @@ def build(client: ToastClient, start: date, end_inclusive: date,
     tips_por_registro = defaultdict(float)
     tips_no_persona = {}
     tips_reported_total = 0.0
+    tip_trace = []
+    worked = set(guids_en_periodo)
+    role_hours = defaultdict(float)
+    if mapping_snapshot is not None:
+        for shift in audited:
+            if start <= ca_overtime.parse_business_date(shift["business_date"]) <= end_inclusive:
+                loc, role = jobs.get((shift['location'], shift['job_guid']), (shift['location'], ''))
+                if not shift.get('is_open_shift') and not shift.get('is_salaried_shift') and role:
+                    role_hours[(shift['employee_guid'], norm(role))] += shift['payable_hours']
 
     for location in locations:
         if not location["configured"]:
@@ -2053,36 +2090,47 @@ def build(client: ToastClient, start: date, end_inclusive: date,
                         by_name.setdefault(normalized_name, guid)
                         name_guids[normalized_name].add(guid)
 
-        for raw in rows_raw:
+        for index, raw in enumerate(rows_raw, 2):
             total = raw["cash"] + raw["non_cash"] + raw["gratuity"]
             tips_reported_total += total
+            candidates = sorted(name_guids[norm(raw["employee"])])
+            trace = dict(company=company, row=index, employee=raw["employee"], job=raw["job"],
+                         hours=raw.get("hours", 0), cash=raw["cash"], non_cash=raw["non_cash"],
+                         gratuity=raw["gratuity"], total=round(total, 2), candidates=candidates,
+                         toast_guid=None, code=None, title=None, status="", reason="")
+            tip_trace.append(trace)
+            has_money = any(abs(raw[k]) > .005 for k in ("cash", "non_cash", "gratuity"))
             if any(marker in norm(raw["employee"]) for marker in NON_PERSON_MARKERS):
-                # El pool de Toast dejo dinero parado en una cuenta que no es
-                # persona (Online Ordering). Antes se descontaba de los DOS lados
-                # del cierre, asi que el hueco daba 0.00 por construccion y nadie
-                # veia esos tips. Medido: $190.91 y $235.28 por periodo.
-                if total > 0.005:
+                trace.update(status="cuenta_no_persona", reason="cuenta_sistema")
+                if abs(total) > 0.005:
                     tips_no_persona[raw["employee"].strip()] = (
                         tips_no_persona.get(raw["employee"].strip(), 0.0) + total)
                 continue
             guid = by_name.get(norm(raw["employee"]))
-            if mapping_snapshot is not None and len(name_guids[norm(raw["employee"])]) != 1:
-                guid = None
+            method = "nombre_legacy"
+            if mapping_snapshot is not None:
+                guid, method = tip_identity(candidates, employees, mapping_snapshot['verified'], worked, role_hours, raw)
+            trace.update(toast_guid=guid, reason=method)
             if not guid:
-                if total > 0.005:
-                    tips_unresolved.append((location["short"], raw["employee"],
-                                            raw["job"], total))
+                trace['status'] = 'sin_destino'
+                if has_money:
+                    tips_unresolved.append((location["short"], raw["employee"], raw["job"], total))
                 continue
             employee = employees.get(guid) or {}
             if employee.get("excluir"):
+                trace.update(status="sin_destino", reason="registro_excluido")
+                if has_money and mapping_snapshot is not None:
+                    tips_unresolved.append((location["short"], raw["employee"], raw["job"], total))
                 continue
             identity = employee.get("gusto_employee_id")
-            if not identity:
-                if total > 0.005:
+            if not identity or (mapping_snapshot is not None and guid not in mapping_snapshot['verified']):
+                trace.update(status="identidad_pendiente", reason="vinculo_no_verificado")
+                if abs(total) > 0.005:
                     tips_held[employee.get("display", raw["employee"])] = (
                         tips_held.get(employee.get("display", raw["employee"]), 0.0) + total)
                     tips_por_registro[guid] += total
                 continue
+            trace['code'] = identity
             titles = primary_titles.get((company, identity), [])
             if mapping_snapshot is not None:
                 from gusto_audit_v7 import tip_destination
@@ -2090,12 +2138,14 @@ def build(client: ToastClient, start: date, end_inclusive: date,
             else:
                 title = job_map.get((location["short"], norm(raw["job"])), "")
             if title not in titles:
+                trace['reason'] = 'puesto_no_autorizado' if title else 'puesto_sin_equivalencia'
                 title = titles[0] if len(titles) == 1 and mapping_snapshot is None else ""
             if not title:
-                if total > 0.005:
-                    tips_unresolved.append((location["short"], raw["employee"],
-                                            raw["job"], total))
+                trace['status'] = 'sin_destino'
+                if has_money:
+                    tips_unresolved.append((location["short"], raw["employee"], raw["job"], total))
                 continue
+            trace.update(title=title, status="captura_manual" if company in TIPS_A_MANO else "csv", reason=method)
             cell = tips_by_cell[(company, identity, title)]
             cell["cash"] += raw["cash"]
             cell["non_cash"] += raw["non_cash"]
@@ -3336,6 +3386,7 @@ def build(client: ToastClient, start: date, end_inclusive: date,
             "premium_held": round(premium_held, 2),
             "tips_reported": round(tips_reported_total, 2),
             "tips_placed": round(placed, 2), "tips_held": tips_held,
+            "tip_trace": tip_trace,
             # Los tips y la gratuity que no van al archivo porque se capturan a
             # mano en Gusto (TIPS_A_MANO), uno por renglon del template y con
             # sus nombres.

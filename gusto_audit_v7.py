@@ -47,8 +47,8 @@ def resolve(individual, global_map, person, job, location, toast_title):
 
 def tip_destination(individual, global_map, jobs, person, location, toast_title):
     matches=[guid for (loc,guid),(_,name) in jobs.items() if loc==location and norm(name)==norm(toast_title)]
-    if len(matches)!=1: return ''
-    return resolve(individual,global_map,person,matches[0],location,toast_title)
+    destinations={resolve(individual,global_map,person,g,location,toast_title) for g in matches}
+    return next(iter(destinations)) if len(destinations)==1 and '' not in destinations else ''
 
 
 def salary_audit(data, analysis):
@@ -81,6 +81,8 @@ def final_blockers(result, managed):
         reasons.append('Hay horas, primas o propinas sin destino de pago.')
     if any(any(abs(float(h.get(k) or 0))>0.005 for k in ('horas','prima','tips')) for h in result.get('held_back',[])):
         reasons.append('Existen partidas retenidas que requieren resolución.')
+    if any(r.get('status') not in ('csv','captura_manual') and any(abs(float(r.get(k) or 0))>.005 for k in ('cash','non_cash','gratuity')) for r in result.get('tip_trace',[])):
+        reasons.append('Hay partidas de Tips Manager pendientes de asignación o revisión.')
     if any(a.get('tipo') in ('tips_sin_ubicar','excluido_con_horas') for a in result.get('avisos',[])):
         reasons.append('Hay propinas sin ubicar o registros excluidos con actividad.')
     if managed:

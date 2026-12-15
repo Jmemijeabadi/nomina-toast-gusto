@@ -117,7 +117,7 @@ def fetch_history(period):
 
 def historical_panel(period,run):
     st.subheader('Conciliación contra nómina procesada')
-    st.caption('Solo lectura. Compara la vista previa, incluidas las propinas de captura manual, sin modificar tarifas ni pagar nuevamente.')
+    st.caption('Solo lectura. Las propinas originales son de Toast; Gusto procesado puede incluir ajustes manuales. Las diferencias históricas no prueban errores ni autorizan cambios.')
     cached=S.get('expert_historical_detail',{})
     if st.button('Consultar histórico y conciliar',key='expert_reconcile_history',type='primary'):
         try:
@@ -255,7 +255,7 @@ if page=='Configuración':
         analysis[c]={**a,'fresh':True,'tips_manager_loaded':c in run.get('reports',{}),'dashboard':summary,'historical_count':len(d.get('historical',[])),'catalog_changes':d.get('catalog_changes'),'issues':pf.period_issues(d,a),'salary':av.salary_audit(d,a),'individual_jobs':d['effective'].get('individual_jobs',{}),'review':pf.reverse_queue(d,tp.load_employee_map(),a)}
     try:
         payload=debug_report(S.get('debug_catalogs_v5',{}),run.get('result'),period,S.get('debug_errors_v5',{}),'managed',stale=True,alias_key=ui.alias_key(),run_period=S.get('debug_run_period_v5'),analysis=analysis)
-        payload['app_version']='Payroll Workspace conciliacion historica'; payload['workspace']={'companies_verified':list(analysis),'calendar_states':{c:v['state'] for c,v in w.period_state(S.get('expert_calendars',{}),period).items()},'approval_in_session':bool(S.get('expert_approval')),'result_in_session':bool(run)}
+        payload['app_version']='Payroll Workspace RC1 trazabilidad'; payload['workspace']={'companies_verified':list(analysis),'calendar_states':{c:v['state'] for c,v in w.period_state(S.get('expert_calendars',{}),period).items()},'approval_in_session':bool(S.get('expert_approval')),'result_in_session':bool(run)}
         st.download_button('Descargar diagnóstico técnico',json.dumps(payload,ensure_ascii=False,indent=2,allow_nan=False),f'diagnostico_workspace_{period[0]}_{period[1]}.json',mime='application/json')
     except Exception as e: error('debug_export',e)
     st.caption('Los mapas CSV del repositorio siguen disponibles en V9 para administración. Gusto permanece en solo lectura.')
@@ -467,6 +467,25 @@ with st.container(border=True):
     with st.expander('Cuadre: origen, archivo, retenido y captura manual',expanded=bool(blockers)):
         st.dataframe([{'Concepto':k,'Origen':v[0],'CSV':v[1],'Retenido / sin destino':v[2],'Manual':v[3],'Diferencia':v[0]-sum(v[1:])} for k,v in w.balance(result).items()],hide_index=True)
         if result.get('held_back'): st.dataframe(result['held_back'],hide_index=True)
+    with st.expander('Propinas: destino por fila de Tips Manager',expanded=bool(blockers)):
+        trace=result.get('tip_trace',[])
+        st.caption('Fila del CSV original (encabezado = 1). Los destinos son los preparados; el cuadre anterior comprueba lo escrito. Los ajustes posteriores en Gusto no se sobrescriben desde esta pantalla.')
+        if trace:
+            totals={}
+            for r in trace:
+                k=(r['company'],r['status'],r['reason']); totals[k]=totals.get(k,0)+r['total']
+            st.dataframe([{'Empresa':LABEL.get(c,c),'Destino':status,'Motivo':reason,'Importe':round(v,2)} for (c,status,reason),v in sorted(totals.items())],hide_index=True)
+            pending=[r for r in trace if r['status'] not in ('csv','captura_manual') and any(abs(r[k])>.005 for k in ('cash','non_cash','gratuity'))]
+            st.write(f'{len(pending)} partidas con dinero requieren revisión.')
+            labels={'nombre_exacto':'Nombre exacto','nombre_legacy':'Mapa anterior','nombre_legal_y_horas_puesto':'Nombre legal y horas de puesto coinciden','nombre_no_encontrado':'Nombre no encontrado','nombre_ambiguo':'Más de un registro posible','registro_excluido':'Registro excluido','vinculo_no_verificado':'Identidad pendiente','puesto_sin_equivalencia':'Puesto sin equivalencia','puesto_no_autorizado':'Puesto no autorizado para empleado','cuenta_sistema':'Cuenta sin persona'}
+            def display_tip(r):
+                return {'Empresa':LABEL.get(r['company'],r['company']),'Fila':r['row'],'Empleado':r['employee'],'Puesto':r['job'],'Horas reporte':r['hours'],'Importe':r['total'],'Destino':r['title'] or 'Pendiente','Motivo':labels.get(r['reason'],r['reason']),'Candidatos Toast':len(r['candidates'])}
+            if pending: st.dataframe([display_tip(r) for r in pending],hide_index=True)
+            recovered=[r for r in trace if r['status'] in ('csv','captura_manual') and r['reason']=='nombre_legal_y_horas_puesto' and any(abs(r[k])>.005 for k in ('cash','non_cash','gratuity'))]
+            if recovered:
+                st.warning('Revisa estas coincidencias de nombre y horas que distinguen registros archivados sin actividad; no se crearon mapeos nuevos.')
+                st.dataframe([display_tip(r) for r in recovered],hide_index=True)
+        else: st.info('Sin trazabilidad disponible; calcula nuevamente.')
     with st.expander('Detalle de empleados y archivos'):
         for c,fs in result.get('by_company',{}).items(): st.write(LABEL.get(c,c)); st.dataframe(fs,hide_index=True)
     manual=result.get('tips_a_mano_por_renglon') or []; salaried=[s for ss in result.get('gusto_shift_snapshot',{}).values() for s in ss if s.get('salaried')]
