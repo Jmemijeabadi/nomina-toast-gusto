@@ -146,7 +146,7 @@ class EngineTests(unittest.TestCase):
         self.esc=Escenario();self.addCleanup(self.esc.limpiar)
         self.g=self.esc.empleado('National City','Person','Test',en_el_mapeo=False,job='Server')
         self.esc.turno(self.g,'2026-09-07',horas=8.0,job='Server',con_meal=True)
-    def run_engine(self,confirm=True,job=True,exclude=False):
+    def run_engine(self,confirm=True,job=True,exclude=False,mapped_title="Server"):
         with self.esc.configuracion() as c:
             locs=tp.resolve_locations(c); loc=next(x for x in locs if x['short']=='National City')
             st=empty()
@@ -156,10 +156,23 @@ class EngineTests(unittest.TestCase):
                 st=apply_decision(st,decision('job',j['guid'],'Server','Reviewed'))
             e=effective(loc,COMPANY,[E],c.get_employees(loc['guid']),c.get_jobs(loc['guid']),{}, {},[],st)
             snap={**e,'templates':{x['company']:e['template'] if x['guid']==loc['guid'] else [] for x in locs}}
+            if job and mapped_title != 'Server':
+                # Global equivalence exists, but this worker has only Server.
+                snap['jobs'][(loc['short'], ge.norm('Server'))] = mapped_title
             return ge.build(c,date(2026,9,5),date(2026,9,18),{},mapping_snapshot=snap)
     def test_new_employee_without_static_template_paid_after_confirmation(self):
         r=self.run_engine(); self.assertAlmostEqual(r['hours_placed'],8.0); self.assertAlmostEqual(r['hours_held'],0)
         self.assertTrue(any(x['gusto_employee_id']=='X123AB' for rs in r['by_company'].values() for x in rs))
+    def test_managed_reassignment_does_not_shadow_job_resolver(self):
+        r=self.run_engine(mapped_title='Host')
+        self.assertAlmostEqual(r['hours_placed'],8.0)
+        self.assertAlmostEqual(r['hours_held'],0.0)
+        self.assertTrue(any(a['tipo']=='job_pagado_distinto' for a in r['avisos']))
+        snapshots=[x for rows in r['gusto_shift_snapshot'].values() for x in rows]
+        self.assertTrue(snapshots)
+        self.assertEqual(snapshots[0]['gusto_title'],'Host')
+        self.assertTrue(any(x['gusto_employee_id']=='X123AB' and float(x['regular_hours'] or 0)==8.0
+                            for rs in r['by_company'].values() for x in rs))
     def test_no_confirmation_holds_hours(self):
         r=self.run_engine(confirm=False); self.assertAlmostEqual(r['hours_placed'],0); self.assertAlmostEqual(r['hours_held'],8)
     def test_no_job_confirmation_holds_hours_even_one_job(self):

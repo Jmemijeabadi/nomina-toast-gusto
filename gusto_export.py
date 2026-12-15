@@ -1393,7 +1393,7 @@ def build(client: ToastClient, start: date, end_inclusive: date,
         except (OSError, csv.Error, UnicodeError):
             strict_jobs = {}  # no validar puestos si la auditoría no pudo leer el mapa
 
-    def destination(person, job, location, toast_title):
+    def resolve_job_destination(person, job, location, toast_title):
         if mapping_snapshot is not None:
             from gusto_audit_v7 import resolve
             return resolve(mapping_snapshot.get('individual_jobs',{}),job_map,person,job,location,toast_title)
@@ -1644,7 +1644,7 @@ def build(client: ToastClient, start: date, end_inclusive: date,
         pago = (employee.get("gusto_employee_id")
                 or f"SIN-MAPEO::{row['employee_guid']}")
         location, toast_job = jobs.get((row["location"], row["job_guid"]) if mapping_snapshot is not None else row["job_guid"], (row["location"], ""))
-        gusto_title = destination(row["employee_guid"],row["job_guid"],location,toast_job)
+        gusto_title = resolve_job_destination(row["employee_guid"],row["job_guid"],location,toast_job)
         if not gusto_title and not toast_job:
             # Turno sin jobReference: la persona ficho sin elegir job. Si en
             # Gusto tiene UN solo job, sus horas no tienen otro destino posible,
@@ -1886,9 +1886,9 @@ def build(client: ToastClient, start: date, end_inclusive: date,
             continue
         if len(titles) == 1:
             target = (identity, company, titles[0])
-            destination = hours_by_cell[target]
+            target_cell = hours_by_cell[target]
             for bucket in ("regular", "overtime", "double"):
-                destination[bucket] += cell[bucket]
+                target_cell[bucket] += cell[bucket]
             del hours_by_cell[key]
             avisar("informativo", "job_pagado_distinto",
                 f"{who}: {total:.2f} h que Toast marca como '{title}' se pagaron "
@@ -3312,7 +3312,7 @@ def build(client: ToastClient, start: date, end_inclusive: date,
             "toast_guid": row.get("employee_guid"), "job_guid": row.get("job_guid"),
             "code": employee.get("gusto_employee_id", ""),
             "toast_title": toast_job,
-            "gusto_title": (destination(row["employee_guid"],row.get("job_guid"),location,toast_job) if mapping_snapshot is not None else strict_jobs.get((location, norm(toast_job)), "")
+            "gusto_title": (resolve_job_destination(row["employee_guid"],row.get("job_guid"),location,toast_job) if mapping_snapshot is not None else strict_jobs.get((location, norm(toast_job)), "")
                             if location == row["location"] and strict_jobs.get((location, norm(toast_job))) == job_map.get((location, norm(toast_job))) else ""),
             "rate": row.get("hourly_wage"), "hours": row.get("payable_hours"),
             "first_name": employee.get("first_name_legal", ""), "last_name": employee.get("last_name", ""),
