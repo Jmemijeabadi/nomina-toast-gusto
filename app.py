@@ -168,6 +168,7 @@ def person_panel(c,g,found,actor,allow_correction=False):
     if not linked or allow_correction:
         legacy=tp.load_employee_map(); old=legacy.get(g,{})
         targets,ranks,options,suggested,invalid=guided.identity_options(d,g,legacy,a)
+<<<<<<< HEAD
         if linked: flag('Identidad vinculada','good')
         if not linked:
             st.info('Acción: elige en Gusto a la misma persona que aparece en Toast. Guardarás el vínculo para las próximas nóminas.')
@@ -180,6 +181,19 @@ def person_panel(c,g,found,actor,allow_correction=False):
             for employee,why,reason in invalid:
                 st.warning(f'{employee} · {why}. No se puede seleccionar: {reason}')
             st.caption('Los registros reservados no se pueden vincular a otra persona. Revisa el vínculo existente en Directorio.')
+=======
+        if not linked:
+            st.info('Acción: elige en Gusto a la misma persona que aparece en Toast. Guardarás el vínculo para las próximas nóminas.')
+        if suggested and not allow_correction:
+            st.success('Coincidencia recomendada: '+gm.name(targets[suggested]))
+            st.caption('Evidencia: '+ranks[suggested][1]+'. Verifica que sea la misma persona antes de guardar.')
+        elif not linked:
+            st.warning('No hay una coincidencia recomendada utilizable. No adivines la identidad.')
+        if invalid:
+            for employee,why,reason in invalid:
+                st.warning(f'{employee} · {why}. No se puede seleccionar: {reason}')
+            st.caption('Si falta un puesto o código, corrígelo en Gusto y pulsa Analizar periodo. Si ya está vinculado, revisa el vínculo existente en Directorio.')
+>>>>>>> 2df7bd78211f88827ae2cc2182279acff8255903
         left,right=st.columns(2)
         with left:
             flag('TOAST'); st.write(gm.toast_name(t) or 'Sin registro'); st.caption('Puestos registrados y trabajados; tarifas observadas en el periodo')
@@ -188,6 +202,7 @@ def person_panel(c,g,found,actor,allow_correction=False):
             if tr: st.dataframe(tr,hide_index=True)
             else: st.caption('Sin turnos registrados en este periodo.')
         with right:
+<<<<<<< HEAD
             flag('GUSTO'); dest=st.selectbox('¿Quién es esta persona en Gusto?',options,index=options.index(linked['uuid']) if linked and linked['uuid'] in options else options.index(suggested) if suggested else 0,format_func=lambda i:'Seleccionar empleado' if i is None else gm.name(targets[i])+(' · '+ranks[i][1] if i in ranks else ''),key=f'expert_emp_{c}_{g}_{d["revision"]}')
             if dest:
                 selected=targets[dest]; st.caption('Activo' if gm.active(selected) else 'Inactivo / alta incompleta')
@@ -199,6 +214,10 @@ def person_panel(c,g,found,actor,allow_correction=False):
                     st.warning('Puedes confirmar la identidad. El catálogo laboral no permite exportar sus horas todavía.')
                     causes=[r['Motivos'] for r in e['issues'] if r.get('Empleado')==gm.name(selected) and r.get('Código')==gm.text(selected.get('employee_code'))]
                     if causes: st.caption('Motivos: '+'; '.join(causes))
+=======
+            flag('GUSTO'); dest=st.selectbox('¿Quién es esta persona en Gusto?',options,index=options.index(suggested) if suggested and not allow_correction else 0,format_func=lambda i:'Seleccionar empleado' if i is None else gm.name(targets[i])+(' · '+ranks[i][1] if i in ranks else ''),key=f'expert_emp_{c}_{g}_{d["revision"]}')
+            if dest: st.caption('Puestos en Gusto: '+', '.join(str(j.get('title') or 'Sin nombre') for j in targets[dest].get('jobs',[])))
+>>>>>>> 2df7bd78211f88827ae2cc2182279acff8255903
         history=S.get('expert_historical_detail',{})
         if history.get('period')==S.get('expert_selected_period') and history.get('identity')==gs.connection_identity() and c in history.get('data',{}):
             hd=history['data'][c]; aa=Aliases(ui.alias_key())
@@ -209,8 +228,13 @@ def person_panel(c,g,found,actor,allow_correction=False):
                     st.caption(f'Evidencia adicional: el destino figura en el histórico con {fmt(hh)} h. Toast: {fmt(a["people"].get(g,0))} h. No prueba identidad por sí solo.')
                 else: st.caption('El destino no figura en el detalle histórico recuperado; esto no descarta una identidad.')
         if not actor.strip(): st.caption('Escribe el nombre del operador arriba para habilitar Guardar.')
+<<<<<<< HEAD
         if not targets: st.info('No hay empleados disponibles para vincular en esta empresa. Verifica el alta o los vínculos existentes.')
         if st.button('Guardar: es la misma persona',type='primary',disabled=not dest or not actor.strip() or not t or (linked is not None and dest==linked['uuid']),key=f'expert_save_emp_{c}_{g}'): save(l,d,store,'employee',g,dest,actor)
+=======
+        if not targets: st.info('No hay empleados de destino disponibles. Revisa el catálogo o vínculos existentes en Gusto / Directorio.')
+        if st.button('Guardar: es la misma persona',type='primary',disabled=not dest or not actor.strip() or not t,key=f'expert_save_emp_{c}_{g}'): save(l,d,store,'employee',g,dest,actor)
+>>>>>>> 2df7bd78211f88827ae2cc2182279acff8255903
         evidence=[]
         for cc,(_,dd,_,_,_) in found.items():
             for score,x,why in dash.historical_candidates(t,dd.get('historical',[]),old.get('gusto_employee_id','')) if t else []:
@@ -255,6 +279,7 @@ def person_panel(c,g,found,actor,allow_correction=False):
         if category=='jobs':
             st.markdown('**Elegir puesto autorizado · '+r['title']+' · '+fmt(r['hours'])+' h**')
             st.caption('Toast registró estas horas en '+r['title']+'. Selecciona únicamente el puesto de Gusto que el responsable de nómina autorice para este trabajo y tarifa.')
+<<<<<<< HEAD
             opts=guided.job_options(d,linked)
             current=av.resolve(e.get('individual_jobs',{}),e['jobs'],g,j,l['short'],roles.get(j,''))
             choices=[None]+list(opts)
@@ -262,6 +287,11 @@ def person_panel(c,g,found,actor,allow_correction=False):
             dest=st.selectbox('Puesto Gusto',choices,index=choices.index(existing),format_func=lambda i:'Seleccionar puesto' if i is None else opts[i]['title']+' · '+str(opts[i].get('rate') or 'Sin tarifa')+' / '+str(opts[i].get('payment_unit') or 'Sin unidad'),key=f'expert_job_{c}_{g}_{j}_{d["revision"]}')
             st.caption('Tarifas observadas en Toast para este puesto: '+', '.join(sorted({str(x.get('rate') if x.get('rate') is not None else 'Sin tarifa') for x in a['shifts'] if x['toast_id']==g and x['toast_job_id']==j})))
             if dest: st.caption('La selección determina el renglón del CSV y puede afectar la tarifa de pago. Verifica la autorización laboral.')
+=======
+            allowed={gm.title(x['title']) for x in e['template'] if x['gusto_employee_id']==code}
+            opts={x['uuid']:x for x in linked['jobs'] if gm.title(x['title']) in allowed}
+            dest=st.selectbox('Puesto Gusto',[None]+list(opts),format_func=lambda i:'Seleccionar puesto' if i is None else opts[i]['title']+' · '+str(opts[i].get('rate','?')),key=f'expert_job_{c}_{g}_{j}_{d["revision"]}')
+>>>>>>> 2df7bd78211f88827ae2cc2182279acff8255903
             if not opts or j not in roles: st.warning('No hay puesto utilizable. Corrige el catálogo o puesto de origen y pulsa Analizar periodo.')
             if st.button('Guardar puesto para este empleado',type='primary',disabled=not dest or j not in roles or not actor.strip(),key=f'expert_job_save_{c}_{g}_{j}'):
                 b=av.binding(g,j,linked['uuid'],dest,'Equivalencia individual revisada')
@@ -309,7 +339,11 @@ if page=='Configuración':
         analysis[c]={**a,'fresh':True,'tips_manager_loaded':c in run.get('reports',{}),'dashboard':summary,'historical_count':len(d.get('historical',[])),'catalog_changes':d.get('catalog_changes'),'issues':pf.period_issues(d,a),'salary':av.salary_audit(d,a),'individual_jobs':d['effective'].get('individual_jobs',{}),'review':pf.reverse_queue(d,tp.load_employee_map(),a)}
     try:
         payload=debug_report(S.get('debug_catalogs_v5',{}),run.get('result'),period,S.get('debug_errors_v5',{}),'managed',stale=True,alias_key=ui.alias_key(),run_period=S.get('debug_run_period_v5'),analysis=analysis)
+<<<<<<< HEAD
         payload['app_version']='Payroll Workspace RC3 identidad y puestos'; payload['workspace']={'companies_verified':list(analysis),'calendar_states':{c:v['state'] for c,v in w.period_state(S.get('expert_calendars',{}),period).items()},'approval_in_session':bool(S.get('expert_approval')),'result_in_session':bool(run)}
+=======
+        payload['app_version']='Payroll Workspace RC3 incidencias guiadas'; payload['workspace']={'companies_verified':list(analysis),'calendar_states':{c:v['state'] for c,v in w.period_state(S.get('expert_calendars',{}),period).items()},'approval_in_session':bool(S.get('expert_approval')),'result_in_session':bool(run)}
+>>>>>>> 2df7bd78211f88827ae2cc2182279acff8255903
         st.download_button('Descargar diagnóstico técnico',json.dumps(payload,ensure_ascii=False,indent=2,allow_nan=False),f'diagnostico_workspace_{period[0]}_{period[1]}.json',mime='application/json')
     except Exception as e: error('debug_export',e)
     st.caption('Los mapas CSV del repositorio siguen disponibles en V9 para administración. Gusto permanece en solo lectura.')
@@ -477,8 +511,13 @@ if page=='Incidencias':
     counts={k:sum(guided.primary(rs)==k for _,_,rs in queue) for k in guided.PRIORITY}
     cols=st.columns(3)
     cols[0].metric('Vincular personas',counts['identity'])
+<<<<<<< HEAD
     cols[0].caption(f'{sum((c,g) in suggested_keys and guided.primary(rs)=="identity" for c,g,rs in queue)} disponibles para confirmar en lote')
     cols[1].metric('Puestos / catálogo',counts['jobs'])
+=======
+    cols[0].caption(f'{sum((c,g) in suggested_keys and guided.primary(rs)=="identity" for c,g,rs in queue)} con coincidencia recomendada')
+    cols[1].metric('Elegir puestos',counts['jobs'])
+>>>>>>> 2df7bd78211f88827ae2cc2182279acff8255903
     cols[2].metric('Otros controles',len(queue)-counts['identity']-counts['jobs'])
     st.caption(f'{len(queue)} registros de empleado requieren atención. Se cuenta cada registro una sola vez según su primera acción.')
     actor=st.text_input('Tu nombre (para guardar las decisiones)',value=S.get('expert_operator_saved',''),key='expert_operator'); S['expert_operator_saved']=actor
@@ -495,8 +534,13 @@ if page=='Incidencias':
     else:
         choices=[(c,g) for c,g,rs in filtered]; by={(c,g):rs for c,g,rs in filtered}
         if S.pop('expert_case_reset',False) or S.get('expert_case') not in choices: S['expert_case']=choices[0]
+<<<<<<< HEAD
         c,g=st.selectbox('Persona por revisar',choices,format_func=lambda k:LABEL[k[0]]+' · '+by[k][0]['name']+' · '+guided.action_for(found[k[0]][1],k[1],by[k])[0],key='expert_case')
         pos=choices.index((c,g)); action,detail=guided.action_for(found[c][1],g,by[c,g])
+=======
+        c,g=st.selectbox('Persona por revisar',choices,format_func=lambda k:LABEL[k[0]]+' · '+by[k][0]['name']+' · '+guided.ACTIONS[guided.primary(by[k])][0],key='expert_case')
+        pos=choices.index((c,g)); action,detail=guided.ACTIONS[guided.primary(by[c,g])]
+>>>>>>> 2df7bd78211f88827ae2cc2182279acff8255903
         st.caption(f'Persona {pos+1} de {len(choices)} · {len(queue)} pendientes en total')
         with st.container(border=True):
             st.markdown('### '+action)
