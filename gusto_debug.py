@@ -45,6 +45,7 @@ def capture_catalog(d, legacy):
             legacy_code=old.get('gusto_employee_id') or old.get('gusto_employee_id_propuesto',''),
             legacy_pending=bool(old.get('pendiente')), effective_code=m.get('gusto_employee_id'),
             effective_gusto_id=by_code.get(m.get('gusto_employee_id'),{}).get('uuid'),
+            identity_gusto_id=eff.get('identity_links',{}).get(g),identity_confirmed=g in eff.get('identity_links',{}),payment_destination_verified=g in eff['verified'],
             decision=decision.get('kind'), decision_target=decision.get('target') if decision.get('kind')=='employee' else None,
             candidates=[dict(score=score,gusto_id=eid,evidence=evidence.split(', ')) for score,eid,evidence in candidates]))
     roster=[]
@@ -70,8 +71,8 @@ def public_catalog(c, company, a):
     links=[]
     for link in c['links']:
         r=dict(link)
-        for k,kind in [('toast_id','toast'),('legacy_code','code'),('effective_code','code'),('effective_gusto_id','gusto'),('decision_target','gusto')]:
-            r[k]=alias(kind,r[k])
+        for k,kind in [('toast_id','toast'),('legacy_code','code'),('effective_code','code'),('effective_gusto_id','gusto'),('decision_target','gusto'),('identity_gusto_id','gusto')]:
+            r[k]=alias(kind,r.get(k))
         r['candidates']=[{**s,'gusto_id':alias('gusto',s['gusto_id'])} for s in r['candidates']]
         links.append(r)
     roster=[{**e,'gusto_id':alias('gusto',e['gusto_id']),'code':alias('code',e['code']),

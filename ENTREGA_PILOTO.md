@@ -1,15 +1,17 @@
+> **Entrada vigente:** `app.py` (RC3 identidad y puestos). `app_expert.py` sólo redirige a `app.py` por compatibilidad temporal. `app_legacy.py` conserva la interfaz anterior para pruebas, no desplegarla. Las instrucciones antiguas quedan subordinadas al modo CSV completo.
+
 # Nómina Toast–Gusto | Piloto de entrega
 
 ## Alcance congelado
 
-Se mantiene Streamlit, con el menú lateral existente y el flujo Resumen → Incidencias → Propinas → Revisar y exportar. No se desarrolla otro frontend, MCP ni se cambia el motor de nómina. `app_expert.py` es la entrada del piloto; `app.py` permanece como respaldo. No se habilitan escrituras en Gusto producción.
+Se mantiene Streamlit, con el menú lateral existente y el flujo Resumen → Incidencias → Propinas → Revisar y exportar. No se desarrolla otro frontend, MCP ni se cambia el motor de nómina. `app.py` es la entrada del piloto; `app_legacy.py` permanece como respaldo. No se habilitan escrituras en Gusto producción.
 
 ## Instalación
 
 1. Guardar una copia o etiqueta Git de la versión desplegada. Trabajar en una rama privada de prueba. Copiar el contenido de esta carpeta al repositorio, incluyendo `.streamlit/config.toml`, sin sustituir secretos, `.git` ni mapas locales más recientes.
 2. Mantener los Secrets existentes. No volver a autenticar Gusto ni duplicar credenciales OAuth. Evitar ejecutar ambos frontends contra las mismas sesiones al mismo tiempo. El piloto usa los mismos mapeos en Neon: confirmar un vínculo es una escritura real, incluso en un periodo histórico.
-3. En Streamlit usar `app_expert.py` como main file. La app debe ser privada y con acceso autorizado; la contraseña compartida y el nombre declarado no sustituyen identidades individuales. Las credenciales nunca van al repositorio.
-4. Ejecutar `python -m unittest discover -q` en un entorno con las dependencias. Para reproducir el piloto localmente: `streamlit run app_expert.py`.
+3. En Streamlit usar `app.py` como main file. La app debe ser privada y con acceso autorizado; la contraseña compartida y el nombre declarado no sustituyen identidades individuales. Las credenciales nunca van al repositorio.
+4. Ejecutar `python -m unittest discover -q` en un entorno con las dependencias. Para reproducir el piloto localmente: `streamlit run app.py`.
 
 ## Controles añadidos a la entrega
 
@@ -53,7 +55,7 @@ La consulta usa el `payroll_show()` existente, con el mismo vault de Neon y el m
 
 ## RC1 — cierre de trazabilidad de propinas
 
-- Instalar el ZIP completo sobre la entrega hotfix; conservar Secrets, Neon y mapeos. Entrada `app_expert.py`. No ejecutar dos instancias sobre la misma sesión OAuth.
+- Instalar el ZIP completo sobre la entrega hotfix; conservar Secrets, Neon y mapeos. Entrada `app.py`. No ejecutar dos instancias sobre la misma sesión OAuth.
 - Caso de aceptación: 19 sep–2 oct 2026, los dos EmployeeTipTotals originales (61 filas Plaza Bonita, 29 Gaslamp, total $35,997.24). Analizar, cargar archivos, calcular vista previa. En Revisar y exportar, abrir **Propinas: destino por fila de Tips Manager**. Cada fila procesada de un reporte aceptado indica origen, componentes, candidatos, destino o causa de retención. Revisar las coincidencias resueltas por nombre legal + horas del puesto; solo se usan vínculos existentes verificados y se exige que los demás candidatos sean archivados sin actividad del periodo. No se crean vínculos ni se deduce identidad a partir del pago histórico. No se resuelven homónimos activos, registros con actividad, diferencias de horas, montos negativos ambiguos ni puestos sin autorización.
 - Los importes trazados como destinados a CSV o captura manual se comparan por empresa, empleado, puesto y componente contra las salidas. Las partidas pendientes, incluso las que netean cero, siguen bloqueando exportación. No se relaja la conciliación anterior.
 - Toast Tips Manager es el origen; Gusto procesado puede incluir modificaciones manuales. No se fuerza coincidencia con el histórico, no se infieren ajustes autorizados sin evidencia. Plaza Bonita conserva captura manual; Gaslamp conserva CSV. No se cambia Cash Tips / Paycheck Tips / Service Charges. No ejecutar Run desde esta app; no se incorporaron escrituras en Gusto ni reconciliación del borrador pendiente en esta entrega.
@@ -65,12 +67,12 @@ La consulta usa el `payroll_show()` existente, con el mismo vault de Neon y el m
 - Sobre RC1, se admite un destino alternativo únicamente para propinas puras (sin gratuity/cargos por servicio ni importes negativos), con vínculo verificado de la misma empresa, un solo renglón de captura vigente, nombre legal exacto y horas positivas del puesto de Toast que coincidan con el reporte dentro de 0.02 h. No se sustituye una decisión individual de puesto, aun si dejó de ser válida. No se resuelven múltiples destinos ni identidades ambiguas. Se conserva el puesto original de Toast en la traza y se etiqueta `captura_propina_puesto_unico`. No cambia el cálculo de horas, tarifas o primas, ni los mapeos guardados.
 - Gaslamp conserva sus columnas de propinas; Plaza Bonita conserva la lista de captura manual. Mantener los cargos por servicio separados y revisar los casos mixtos antes de exportar. La clasificación de propinas no se infiere del pago histórico.
 - Las diferencias de propinas contra Gusto procesado se identifican como variaciones históricas a verificar, no como ajustes confirmados ni fallos demostrados. El control de integridad de Toast y los bloqueos de exportación permanecen. No se escribe ni se procesa payroll en Gusto; no reimportar sobre modificaciones manuales sin revisión del operador.
-- Prueba de aceptación: instalar sobre RC1, mismo `app_expert.py`, Secrets y Neon. Analizar 19 sep–2 oct 2026 con los mismos dos CSV. En Revisar y exportar comprobar traza por fila, cuadre de importes, destinos recuperados y bloqueos. La referencia RC1 es $29,772.88 asignados, 3,568.10 h asignadas y 395.07 h retenidas. A partir de los datos anonimizados, nueve filas por $2,469.68 parecen candidatas; falta verificar el nombre legal y el destino en ejecución real. El objetivo no es igualar los tips históricos. No exportar ni pagar un periodo procesado.
+- Prueba de aceptación: instalar sobre RC1, mismo `app.py`, Secrets y Neon. Analizar 19 sep–2 oct 2026 con los mismos dos CSV. En Revisar y exportar comprobar traza por fila, cuadre de importes, destinos recuperados y bloqueos. La referencia RC1 es $29,772.88 asignados, 3,568.10 h asignadas y 395.07 h retenidas. A partir de los datos anonimizados, nueve filas por $2,469.68 parecen candidatas; falta verificar el nombre legal y el destino en ejecución real. El objetivo no es igualar los tips históricos. No exportar ni pagar un periodo procesado.
 - Tras comprobar esta ruta, probar una nómina pendiente con Tany, resolver las obligaciones restantes y revisar el borrador antes de Run. La lectura del borrador no está integrada aún. No liberar una nómina bloqueada. 529 pruebas locales contabilizadas, 517 aprobadas, 12 omitidas, sin fallos; sin prueba de conexión real en esta compilación.
 
 ## RC3 — alcance definitivo: dos CSV completos
 
-Esta sección reemplaza las instrucciones de captura manual de Plaza Bonita de las entregas anteriores. El punto de entrada soportado para esta entrega es `app_expert.py`. No usar el `app.py` legacy para este flujo.
+Esta sección reemplaza las instrucciones de captura manual de Plaza Bonita de las entregas anteriores. El punto de entrada soportado para esta entrega es `app.py`. No usar el `app_legacy.py` legacy para este flujo.
 
 - La vista previa y la verificación final llaman al motor con `complete_csv=True`. Ambas empresas incluyen los importes de Toast asignados en `paycheck_tips`, `cash_tips` y `custom_earning_distributed_service_charges`, sin mezclarlos. No se emite una guía de captura manual de propinas. Se conserva el modo legacy únicamente para compatibilidad con otros consumidores y pruebas.
 - Se mantienen los encabezados, orden, IDs y títulos de las plantillas de Gusto. No cambia la lógica de turnos, tarifas, primas, identidades, destinos, conexión ni almacenamiento. `missed_break_hours` permanece en horas; no duplicar el pago en `custom_earning_meal_break_violation`.
@@ -80,7 +82,7 @@ Esta sección reemplaza las instrucciones de captura manual de Plaza Bonita de l
 
 ### Aceptación de entrega
 
-1. Conservar Secrets y mapeos Neon; desplegar `app_expert.py` desde el proyecto completo.
+1. Conservar Secrets y mapeos Neon; desplegar `app.py` desde el proyecto completo.
 2. Elegir un periodo cerrado con payroll regular pendiente para ambas empresas; analizar, cargar los dos reportes y calcular. Resolver solo las excepciones del periodo, sin eliminar obligaciones para liberar archivos.
 3. Verificar que el diagnóstico indique `tip_delivery: csv_completo`, `tips_a_mano: 0` y `tips_placed` igual al importe preparado de ambas empresas. Comprobar cash, paycheck y service charges por destino; no interpretar este control como coincidencia obligatoria con el histórico.
 4. Aprobar únicamente sin bloqueos; descargar dos CSV. Importar en la empresa y periodo correspondientes y comprobar aceptación del formato y los importes antes de ajustar. Tany revisa y ejecuta Run en Gusto. La aplicación no procesa pagos.
@@ -89,8 +91,16 @@ La entrega local no certifica aceptación real de Smart Import: las pruebas son 
 
 ### RC3 — revisión guiada (solo interfaz)
 
-- Sigue utilizando `app_expert.py`, los Secrets, los reportes y los mapeos existentes.
+- Sigue utilizando `app.py`, los Secrets, los reportes y los mapeos existentes.
 - En Incidencias, escribe una vez el nombre del operador. La cola prioriza identidades (primero las coincidencias recomendadas), luego puestos, marcajes, tarifas y demás controles. Selecciona la persona correcta y guarda. La recomendación es únicamente una sugerencia: requiere confirmación explícita; no se modifica ningún vínculo automáticamente.
 - Si un candidato tiene un puesto sin nombre, código duplicado, vínculo ocupado u otro problema de catálogo, se muestra el motivo. Corrige el sistema de origen y vuelve a Analizar periodo. Si no puedes resolver un registro, revisa el siguiente: el registro queda pendiente y no se elimina ningún bloqueo.
 - En Revisar y exportar, los detalles técnicos de bloqueo quedan en un desplegable; las partidas de Tips Manager sin destino muestran instrucciones. Los controles de exportación y los CSV de ambas empresas son exactamente los de RC3.
 - La validación local cubre la lógica de cola, recomendaciones, ambigüedad, catálogos y regresión del motor. Falta prueba visual y operativa en Streamlit desplegado; no se realizaron cambios en Gusto/Neon.
+
+## RC3 — Identidad y puestos (entrada principal app.py)
+
+- El vínculo de identidad guarda el UUID de Gusto en la misma decisión `employee` y las mismas tablas de Neon; no requiere migración SQL. Puede confirmarse un registro activo, inactivo o incompleto de la misma LLC. Un vínculo confirmado no autoriza por sí solo un pago: el motor sólo usa el código y los puestos de la plantilla verificada, y conserva retenciones ante catálogos incompletos, colisiones o conflictos entre LLCs.
+- En Incidencias y Directorio se muestran puestos trabajados en Toast, horas y tarifas de los turnos; se muestran también puestos asignados sin actividad si Toast los devuelve. En Gusto se muestran los puestos, título faltante, tarifa, unidad, estado y código. La lista de puestos de destino está limitada a los renglones válidos del empleado; una selección explícita guarda la equivalencia individual UUID a UUID. Si un perfil no produce renglones válidos, corrígelo en Gusto. No se modifica el catálogo remoto ni se cambia una tarifa automáticamente.
+- Para aceptar: consultar/analizar, elegir a Kassandra (o un registro con título vacío), confirmar identidad, observar que deja de ser una incidencia de identidad pero queda como catálogo laboral pendiente. Verificar que al corregir el perfil en Gusto y volver a analizar se conserva el vínculo. Probar la lista de puestos en otro empleado válido, confirmar sólo un puesto autorizado y revisar que la equivalencia afecte el renglón correcto. Los bloqueos de CSV permanecen. El guardado en lote conserva la restricción a destinos completos; usar la tarjeta individual para identidades incompletas.
+- `app.py` contiene la aplicación principal; `app_expert.py` redirige a ella por compatibilidad; `app_legacy.py` es exclusivamente la antigua interfaz y sus pruebas. Los tests históricos que antes inspeccionaban `app.py` ahora inspeccionan `app_legacy.py`. No ejecutar ambos despliegues contra el mismo OAuth simultáneamente.
+- Se verificaron pruebas offline y compilación; no se verificó UI con Streamlit real, ni escrituras en Neon, ni importación en Gusto. Mantener aplicación privada y secretos actuales.

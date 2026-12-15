@@ -144,9 +144,11 @@ def apply_decision(state,d):
     return out
 
 
-def effective(location, company_id, roster, toast_employees, toast_jobs, legacy_employees, legacy_jobs, legacy_template, state):
+def effective(location, company_id, roster, toast_employees, toast_jobs, legacy_employees, legacy_jobs, legacy_template, state, identity_roster=None):
     """Effective engine snapshot. Stale/ambiguous links become pending, not guessed."""
     by_id, by_code=roster_index(roster,company_id)
+    identity_index,_=roster_index(roster if identity_roster is None else identity_roster,company_id)
+    identity_links={}
     rows,issues=dynamic_template(roster,company_id)
     payable={r['gusto_employee_id'] for r in rows}
     old_names=defaultdict(set)
@@ -164,15 +166,15 @@ def effective(location, company_id, roster, toast_employees, toast_jobs, legacy_
             raise GustoError('GUID Toast compartido o asociado a otra sucursal: revisión obligatoria.')
         m={**old,'toast_location':short,'toast_name':toast_name(t) or old.get('toast_name',''),
            'gusto_employee_id':'','pendiente':True,'excluir':False}
-        d=state['employees'].get(guid); e=None; label='Sin vínculo previo'
+        d=state['employees'].get(guid); e=None; payee_conflict=False; label='Sin vínculo previo'
         if d and d['kind']=='employee_pending': label='Dejado pendiente por operador'
         elif old.get('pendiente'): label='Mapa previo pendiente de confirmación'
         if d and d['kind']=='employee':
-            e=by_id.get(d['target']); label='Confirmado en PostgreSQL' if e else 'UUID guardado no figura en catálogo activo Gusto'
+            e=identity_index.get(d['target']); label='Confirmado en PostgreSQL' if e else 'UUID guardado no figura en catálogo Gusto'
             # A changed payee must not inherit a joint-employer confirmation silently.
             if (e and (old.get('gusto_employee_id') or old.get('gusto_employee_id_propuesto')) != text(e.get('employee_code'))
                     and old.get('person_key') and (old.get('persona_confirmada') or person_keys[old['person_key']]>1)):
-                e=None; label='Cambio de identidad con vínculo entre sucursales: revisión del mapa base'
+                payee_conflict=True; label='Identidad confirmada · relación entre LLCs pendiente de revisar'
         elif d and d['kind']=='employee_exclusion':
             m['excluir']=True; m['pendiente']=False; label='Exclusión confirmada'
         elif not d and old.get('excluir'):
@@ -192,19 +194,23 @@ def effective(location, company_id, roster, toast_employees, toast_jobs, legacy_
                 elif not t: label='Registro previo no figura en catálogo Toast'
                 elif not matches_toast: label='Nombre Toast cambió desde el mapa previo'
                 else: label='Nombre Gusto no coincide con plantilla previa'
-        if e and active(e) and text(e.get('employee_code')) in payable:
+        if e:
+            identity_links[guid]=e['uuid']
+        if e and not payee_conflict and e['uuid'] in by_id and active(e) and text(e.get('employee_code')) in payable:
             m.update(gusto_employee_id=text(e['employee_code']),gusto_name=name(e),pendiente=False)
             if (d and d['kind']=='employee') or label=='Mapa previo revalidado por código y plantilla': verified.add(guid)
-        elif e:
-            label='Destino no activo' if not active(e) else 'Destino Gusto con código o puestos no verificables'
+        elif e and not payee_conflict:
+            label='Identidad confirmada · empleado no activo' if not active(e) else 'Identidad confirmada · catálogo laboral incompleto'
         m['nota']=d['reason'] if d else old.get('nota','')
         overrides[guid]=m
         status.append({'GUID Toast':guid,'Toast':m['toast_name'],'Código':m['gusto_employee_id'],'Estado':label})
+    identity_counts=Counter(identity_links.values())
     counts=Counter(m['gusto_employee_id'] for m in overrides.values() if m['gusto_employee_id'])
     for r in status:
         g=r['GUID Toast']; m=overrides[g]
-        if m['gusto_employee_id'] and counts[m['gusto_employee_id']]>1:
-            m.update(gusto_employee_id='',pendiente=True); verified.discard(g); r.update(Código='',Estado='Código duplicado: revisar')
+        if (g in identity_links and identity_counts[identity_links[g]]>1) or (m['gusto_employee_id'] and counts[m['gusto_employee_id']]>1):
+            identity_links.pop(g,None)
+            m.update(gusto_employee_id='',pendiente=True); verified.discard(g); r.update(Código='',Estado='Identidad o código duplicado: revisar')
     # Engine keys use exact destination title; ambiguous normalized Toast titles are held.
     destinations=defaultdict(set)
     for r in rows: destinations[title(r['title'])].add(r['title'].removesuffix(' (Primary)').strip())
@@ -224,7 +230,7 @@ def effective(location, company_id, roster, toast_employees, toast_jobs, legacy_
     unlinked=[{'Empleado Gusto':name(e),'Código':text(e.get('employee_code')),'Estado':'Sin vínculo validado'} for e in by_id.values() if active(e) and text(e.get('employee_code')) not in linked]
     from gusto_audit_v7 import effective_bindings
     individual=effective_bindings(state,overrides,roster,toast_jobs,rows)
-    return {'individual_jobs':individual,'employees':overrides,'jobs':jobs,'template':rows,'status':status,'job_status':job_status,'issues':issues,'verified':verified,'unlinked':unlinked}
+    return {'identity_links':identity_links,'individual_jobs':individual,'employees':overrides,'jobs':jobs,'template':rows,'status':status,'job_status':job_status,'issues':issues,'verified':verified,'unlinked':unlinked}
 
 
 class MappingStore:

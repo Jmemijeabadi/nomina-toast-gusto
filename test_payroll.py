@@ -620,8 +620,8 @@ class TestReintento(unittest.TestCase):
 class TestNombresDefinidos(unittest.TestCase):
     """Ningun modulo puede usar un nombre que no existe.
 
-    La app desplegada se cayo con `NameError: cuadra` en app.py: la variable se
-    usaba y nunca se asignaba. Los tests no lo vieron porque app.py es codigo de
+    La app desplegada se cayo con `NameError: cuadra` en app_legacy.py: la variable se
+    usaba y nunca se asignaba. Los tests no lo vieron porque app_legacy.py es codigo de
     Streamlit a nivel de modulo, que ningun test importa, y la rama solo se
     alcanza despues de generar una nomina completa. pyflakes lo encuentra en un
     segundo, asi que ahora es parte de la suite.
@@ -1172,7 +1172,7 @@ class TestLaPantallaDeResultados(unittest.TestCase):
     """El veredicto y las descargas, que es lo que se usa casi siempre.
 
     La pantalla se reorganizo porque la descarga estaba en el paso 6 de 7 y el
-    veredicto hasta el final. Este test corre app.py de verdad con un resultado
+    veredicto hasta el final. Este test corre app_legacy.py de verdad con un resultado
     real y fija lo que no se puede romper: que haya veredicto, que diga lo
     correcto en cada caso, y que un resultado bloqueado NO ofrezca descargas —
     bajar un archivo roto por accidente es justo lo que el candado evita.
@@ -1220,13 +1220,13 @@ class TestLaPantallaDeResultados(unittest.TestCase):
         return indice
 
     def _app(self, resultado):
-        """Corre app.py de verdad con este resultado ya generado."""
+        """Corre app_legacy.py de verdad con este resultado ya generado."""
         from streamlit.testing.v1 import AppTest
         anterior = os.environ.get("APP_PASSWORD")
         os.environ["APP_PASSWORD"] = "prueba"
         self.addCleanup(lambda: os.environ.__setitem__("APP_PASSWORD", anterior)
                         if anterior is not None else os.environ.pop("APP_PASSWORD", None))
-        at = AppTest.from_file("app.py", default_timeout=180)
+        at = AppTest.from_file("app_legacy.py", default_timeout=180)
         at.session_state["acceso_ok"] = True
         at.run()
         sel = at.selectbox[0]
@@ -1346,7 +1346,7 @@ class TestLaPantallaDeResultados(unittest.TestCase):
         os.environ["APP_PASSWORD"] = "prueba"
         self.addCleanup(lambda: os.environ.__setitem__("APP_PASSWORD", anterior)
                         if anterior is not None else os.environ.pop("APP_PASSWORD", None))
-        at = AppTest.from_file("app.py", default_timeout=300)
+        at = AppTest.from_file("app_legacy.py", default_timeout=300)
         at.session_state["acceso_ok"] = True
         at.run()
         sel = at.selectbox[0]
@@ -1487,15 +1487,15 @@ class TestLaPantallaDeResultados(unittest.TestCase):
 
 
 def de_app(*nombres) -> dict:
-    """Funciones y constantes de app.py, sacadas sin correr la app.
+    """Funciones y constantes de app_legacy.py, sacadas sin correr la app.
 
-    app.py es un script de Streamlit: importarlo la arranca. Se toman de su
+    app_legacy.py es un script de Streamlit: importarlo la arranca. Se toman de su
     codigo las definiciones con esos nombres y se ejecutan aparte, con pandas a
     la mano.
     """
     import ast
     import pandas as pd
-    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "app.py"),
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "app_legacy.py"),
               encoding="utf-8") as h:
         src = h.read()
 
@@ -1509,7 +1509,7 @@ def de_app(*nombres) -> dict:
 
     codigo = "\n".join(ast.get_source_segment(src, n) for n in ast.parse(src).body
                        if nombre(n) in nombres)
-    # Lo que app.py importa arriba y sus funciones usan. `date` va para que,
+    # Lo que app_legacy.py importa arriba y sus funciones usan. `date` va para que,
     # si alguna vuelve a preguntarle la fecha al servidor, la prueba falle
     # por lo que afirma y no por un nombre que falta.
     ns = {"pd": pd, "gusto_export": gusto_export, "toast_payroll": toast_payroll,
@@ -1518,7 +1518,7 @@ def de_app(*nombres) -> dict:
     exec(codigo, ns)
     faltan = [n for n in nombres if n not in ns]
     if faltan:
-        raise AssertionError(f"app.py ya no define {faltan}")
+        raise AssertionError(f"app_legacy.py ya no define {faltan}")
     return ns
 
 
@@ -1530,7 +1530,7 @@ def montos(marco) -> list:
 
 class TestMarcaDeEfectivo(unittest.TestCase):
     """El rojo va SOLO en efectivo distinto de cero. Se prueba la funcion real,
-    sacada de app.py sin correr la app."""
+    sacada de app_legacy.py sin correr la app."""
 
     def test_solo_marca_lo_que_trae_dinero(self):
         import pandas as pd
@@ -2145,7 +2145,7 @@ class TestTipsAManoEnBonita(unittest.TestCase):
         self.assertIn("$30.00 gratuity", aviso["texto"])
 
     def test_la_lista_en_pantalla_trae_cada_monto_en_su_columna(self):
-        """La tabla de 'Antes de subir', armada por la funcion real de app.py.
+        """La tabla de 'Antes de subir', armada por la funcion real de app_legacy.py.
 
         Cada columna de tips lleva el nombre del campo de Gusto donde va, y la
         ultima es el numero que copia Tany: una columna cruzada o un total sin
@@ -2425,16 +2425,16 @@ class TestLosArchivosDeLaCorrida(ConEscenario):
                       "la linea de comandos tambien dice el reparto")
 
     def test_la_pantalla_no_arma_archivos_por_su_cuenta(self):
-        """app.py escribe con escribir_corrida y descarga lo que arma
+        """app_legacy.py escribe con escribir_corrida y descarga lo que arma
         csv_de_gusto: si vuelve a traer su propio escritor, puede divergir."""
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "app.py"),
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "app_legacy.py"),
                   encoding="utf-8") as handle:
             fuente = handle.read()
         self.assertIn("gusto_export.escribir_corrida(resultado, inicio, fin, destino)",
                       fuente)
         self.assertIn("data=gusto_export.csv_de_gusto(filas)", fuente)
         self.assertNotIn("DictWriter", fuente,
-                         "app.py volvio a escribir un CSV con su propio codigo")
+                         "app_legacy.py volvio a escribir un CSV con su propio codigo")
 
 
 class TestElCuadreContraToast(ConEscenario):
@@ -3054,7 +3054,7 @@ def fila_de_prueba(nombre, horas, regular=None, overtime=None, doble=None, **cam
 
 
 class TestLaListaDeRetenidosEnPantalla(unittest.TestCase):
-    """La lista y el letrero de arriba, con las funciones reales de app.py.
+    """La lista y el letrero de arriba, con las funciones reales de app_legacy.py.
 
     Con gente retenida el letrero decia "Listos" y "las cuentas cuadran", y la
     lista vivia en un desplegable cerrado: se podia subir el archivo sin
@@ -3195,7 +3195,7 @@ class TestLaListaDeRetenidosEnPantalla(unittest.TestCase):
 
 
 class PantallaConToastFalso(unittest.TestCase):
-    """app.py de verdad, de principio a fin, contra un Toast de mentiras.
+    """app_legacy.py de verdad, de principio a fin, contra un Toast de mentiras.
 
     Las pruebas de la pantalla que ya habia necesitan credenciales y los
     reportes de referencia, asi que donde se corre la nomina se saltan. Por eso
@@ -3288,7 +3288,7 @@ class PantallaConToastFalso(unittest.TestCase):
             return boton_de_verdad(etiqueta, *args, **opciones)
         st.download_button = boton_que_anota
 
-        at = AppTest.from_file("app.py", default_timeout=120)
+        at = AppTest.from_file("app_legacy.py", default_timeout=120)
         # Con secretos propios, Streamlit no abre el archivo de secretos real.
         at.secrets["APP_PASSWORD"] = "prueba"
         at.session_state["acceso_ok"] = True
@@ -3408,9 +3408,9 @@ class TestLaPantallaConToastFalso(PantallaConToastFalso):
 
 
 def bloque_del_boton_de_los_tests():
-    """El `if st.button("Correr los tests", ...)` de app.py, como arbol."""
+    """El `if st.button("Correr los tests", ...)` de app_legacy.py, como arbol."""
     import ast
-    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "app.py"),
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "app_legacy.py"),
               encoding="utf-8") as handle:
         arbol = ast.parse(handle.read())
     for nodo in ast.walk(arbol):
@@ -3419,11 +3419,11 @@ def bloque_del_boton_de_los_tests():
                 and nodo.test.args
                 and getattr(nodo.test.args[0], "value", "") == "Correr los tests"):
             return nodo
-    raise AssertionError("app.py ya no tiene el boton 'Correr los tests'")
+    raise AssertionError("app_legacy.py ya no tiene el boton 'Correr los tests'")
 
 
 class TestElLetreroDeLosTests(unittest.TestCase):
-    """Lo que dice el boton "Correr los tests", con la funcion real de app.py.
+    """Lo que dice el boton "Correr los tests", con la funcion real de app_legacy.py.
 
     Decia "Hay tests FALLANDO: no corras la nomina" y debajo la salida cruda,
     con su traza. Quien corre la nomina leyo ahi "horas sin explicar" y entendio
@@ -3978,7 +3978,7 @@ class TestElCierreConHoraDeCalifornia(unittest.TestCase):
     previous_closed_pay_period le preguntaba la fecha al servidor, que en la
     nube va en UTC: el viernes a las 4 de la tarde de California ya era sabado
     para el, y la pantalla ofrecia el periodo como cerrado con gente todavia
-    trabajando. app.py repetia el error al decidir si un periodo seguia abierto.
+    trabajando. app_legacy.py repetia el error al decidir si un periodo seguia abierto.
     """
 
     # El periodo del 14 al 27 de noviembre de 2026 termina en viernes.
@@ -4063,7 +4063,7 @@ class TestElCierreConHoraDeCalifornia(unittest.TestCase):
                          self.EL_QUE_CIERRA)
 
     def test_la_pantalla_decide_con_el_mismo_reloj(self):
-        """Las funciones reales de app.py: que periodos ofrece y si uno sigue abierto."""
+        """Las funciones reales de app_legacy.py: que periodos ofrece y si uno sigue abierto."""
         app = de_app("periodo_abierto", "periodos_recientes", "texto_del_periodo_en_curso")
         viernes = date(2026, 11, 27)
         for partes in (self.VIERNES_2359, self.SABADO_0359):
@@ -4112,7 +4112,7 @@ class TestElCierreConHoraDeCalifornia(unittest.TestCase):
     def test_nadie_le_pregunta_la_fecha_al_servidor(self):
         """La fecha del servidor no es la de California: se pregunta a
         toast_payroll.dia_de_negocio, que es el que se puede probar."""
-        for archivo in ("app.py", "toast_payroll.py", "gusto_export.py"):
+        for archivo in ("app_legacy.py", "toast_payroll.py", "gusto_export.py"):
             fuente = fuente_de(archivo)
             for prohibido in ("date.today()", "datetime.now()", "utcnow("):
                 with self.subTest(archivo=archivo, llamada=prohibido):
@@ -4599,7 +4599,7 @@ class TestElRepartoContraToast(ConLosCasosMedidos):
                                 r"reg\s+67\.75 OT\s+9\.43 DT\s+0\.90")
 
     def test_la_tabla_de_la_pantalla(self):
-        """La tabla, armada por la funcion real de app.py."""
+        """La tabla, armada por la funcion real de app_legacy.py."""
         app = de_app("NOMBRE_EMPRESA", "COLUMNAS_DEL_REPARTO", "marco_reparto",
                      "TEXTO_DEL_REPARTO")
         tabla = app["marco_reparto"](self.resultado["reparto_distinto"])
@@ -5037,7 +5037,7 @@ class TestTiposDeDescansoQueNadieConoce(ConEscenario):
 
 
 class TestLaPantallaExplicaElRepartoYElMomento(PantallaConToastFalso):
-    """app.py de verdad con un caso medido: lo que ve quien corre la nomina.
+    """app_legacy.py de verdad con un caso medido: lo que ve quien corre la nomina.
 
     El reloj se pone en el lunes 21 de septiembre de 2026 a las 15:12 de
     California: el ultimo periodo cerrado es del 5 al 18 de septiembre. La
@@ -5661,7 +5661,7 @@ class TestLoQueSeDiceDeGusto(ConEscenario):
     def test_el_camino_que_se_dice_existe_en_la_pantalla(self):
         self.assertEqual(gusto_export.COMO_ACTUALIZAR_LA_PLANTILLA, self.SUBIR)
         self.assertIn('st.expander("Cambiar la configuracion de esta sesion"',
-                      fuente_de("app.py"))
+                      fuente_de("app_legacy.py"))
 
     def test_un_puesto_sin_renglon_en_la_plantilla(self):
         esc = self.esc
@@ -6260,7 +6260,7 @@ class TestElRelojDeLaHerramienta(unittest.TestCase):
 
     def test_nadie_lee_el_reloj_de_la_maquina_por_otro_camino(self):
         """Tampoco build_maps, que arma con la fecha su ventana de turnos."""
-        for archivo in ("app.py", "toast_payroll.py", "gusto_export.py",
+        for archivo in ("app_legacy.py", "toast_payroll.py", "gusto_export.py",
                         "build_maps.py"):
             fuente = fuente_de(archivo)
             for prohibido in ("date.today()", ".today()", "datetime.now()", "utcnow(",
@@ -6418,7 +6418,7 @@ class ConElBotonDeLosTests(PantallaConToastFalso):
     """Oprimir "Correr los tests" de verdad, sin correr la suite dentro de si misma.
 
     El boton lanza este archivo en otro proceso. Aqui ese proceso se cambia por
-    uno de mentiras que deja el resumen que se le pida, y lo demas es app.py
+    uno de mentiras que deja el resumen que se le pida, y lo demas es app_legacy.py
     tal cual: que le pasa a las pruebas, que letrero pinta y donde deja la
     salida cruda. Antes solo se revisaba el texto del codigo, y pintar el
     letrero siempre en verde no rompia ninguna prueba.

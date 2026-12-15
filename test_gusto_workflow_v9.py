@@ -46,7 +46,7 @@ class WorkflowV9Tests(TestCase):
         self.assertEqual(dash.issue_counts(summary)['other'],1)
 
     def test_three_work_tabs_and_upload_retained(self):
-        tree=ast.parse((ROOT/'app.py').read_text())
+        tree=ast.parse((ROOT/'app_legacy.py').read_text())
         assigned=next(n for n in tree.body if isinstance(n,ast.Assign) and isinstance(n.targets[0],ast.Tuple) and [getattr(e,'id','') for e in n.targets[0].elts]==['review_tab','tips_tab','result_tab'])
         self.assertEqual(len(assigned.value.args[0].elts),3)
         def body(name):
@@ -64,7 +64,7 @@ class WorkflowV9Tests(TestCase):
         self.assertNotIn('Bandeja prioritaria',source)
 
     def test_existing_export_guard_remains(self):
-        source=(ROOT/'app.py').read_text()
+        source=(ROOT/'app_legacy.py').read_text()
         self.assertIn('if not bloqueado and filas_por_empresa:',source)
         self.assertIn('if resultado and con_problema:',source)
         self.assertIn('gusto_audit_v7.final_blockers(resultado, managed_mapping)',source)

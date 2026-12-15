@@ -28,7 +28,7 @@ def config_hash(base):
 
 
 def recalculate(d, location, base):
-    d['effective']=gm.effective(location,d['scope'][1],d['roster'],d['people'],d['jobs'],*base,d['state'])
+    d['effective']=gm.effective(location,d['scope'][1],d['roster'],d['people'],d['jobs'],*base,d['state'],identity_roster=d['roster']+d.get('historical',[]))
     d['config_hash']=config_hash(base)
     return d
 
@@ -127,7 +127,7 @@ def _save(s,d,location,kind,guid,target,reason,actor,key):
     if config_hash(base)!=d['config_hash']:
         raise GustoError('Cambió la configuración base. Actualiza antes de guardar.')
     next_data=recalculate({**d,'state':next_state},location,base)
-    if kind=='employee' and not next_data['effective']['employees'][guid].get('gusto_employee_id'):
+    if kind=='employee' and next_data['effective']['identity_links'].get(guid)!=target:
         raise GustoError('El vínculo no es utilizable: revisa destino, duplicados o relación entre LLCs.')
     if kind=='job' and not any(r['GUID']==guid and r['Estado']=='OK' for r in next_data['effective']['job_status']):
         raise GustoError('El puesto no es utilizable: revisa duplicados o destino.')

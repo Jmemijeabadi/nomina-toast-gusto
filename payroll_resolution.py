@@ -24,32 +24,60 @@ def recommendations(data, legacy, analysis):
             if r['status']=='recommended' and r['suggested']['toast_id'] in analysis['people']}
 
 def identity_options(data, guid, legacy, analysis):
+    """Identity selection is company-scoped; payroll eligibility is separate."""
     people={gm.text(t.get('guid')):t for t in data['people'] if t.get('guid')}
     person=people.get(guid,{})
-    roster=[x for x in data['roster'] if gm.active(x)]
-    eff=data['effective']; payable={r['gusto_employee_id'] for r in eff['template']}
-    occupied={v.get('gusto_employee_id') for k,v in eff['employees'].items() if k!=guid and v.get('gusto_employee_id')}
+    roster=data['roster']+data.get('historical',[])
+    eff=data['effective']
+    occupied={v for k,v in eff.get('identity_links',{}).items() if k!=guid}
     reserved={v['target'] for k,v in data['state']['employees'].items() if k!=guid and v.get('kind')=='employee'}
-    targets={x['uuid']:x for x in roster if gm.text(x.get('employee_code')) in payable and gm.text(x.get('employee_code')) not in occupied and x['uuid'] not in reserved}
-    old=legacy.get(guid,{})
-    ranked=gm.suggestions(person,roster,old.get('gusto_employee_id') or old.get('gusto_employee_id_propuesto','')) if person else []
+    targets={x['uuid']:x for x in roster if x['uuid'] not in occupied|reserved}
+    # Search the full roster for identity evidence, without granting payment eligibility.
+    evidence_roster=[{**x,'terminated':False,'onboarding_status':'onboarding_completed'} for x in roster]
+    def rank(g,t):
+        old=legacy.get(g,{})
+        return gm.suggestions(t,evidence_roster,old.get('gusto_employee_id') or old.get('gusto_employee_id_propuesto',''))
+    ranked=rank(guid,person) if person else []
     ranks={i:(score,why) for score,i,why in ranked if i in targets}
-    recommendation=recommendations(data,legacy,analysis).get(guid)
-    suggested=recommendation['gusto_id'] if recommendation and recommendation['gusto_id'] in targets else None
-    invalid=[]
-    for _,eid,why in ranked:
-        if eid in targets: continue
-        e=next((x for x in roster if x['uuid']==eid),None)
-        if not e: continue
-        code=gm.text(e.get('employee_code'))
-        if code in occupied or eid in reserved:
-            why_not='Ya está vinculado o reservado a otro registro de Toast.'
-        else:
-            causes=[r['Motivos'] for r in eff.get('issues',[]) if r.get('Código')==code and r.get('Empleado')==gm.name(e)]
-            why_not='; '.join(causes) or 'No tiene una fila válida en la plantilla de Gusto.'
-        invalid.append((gm.name(e),why,why_not))
+    suggested=gm.preferred_candidate(ranked)
+    if suggested not in targets: suggested=None
+    if suggested:
+        score=ranks[suggested][0]
+        for g,t in people.items():
+            if g==guid or (t.get('deleted') and g not in analysis['people']): continue
+            if any(i==suggested and points>=score for points,i,_ in rank(g,t)):
+                suggested=None; break
+    invalid=[(gm.name(x),why,'Ya está vinculado o reservado a otro registro de Toast.') for _,eid,why in ranked if eid not in targets for x in roster if x['uuid']==eid]
     options=[None]+list(ranks)+sorted(set(targets)-set(ranks),key=lambda i:gm.name(targets[i]).casefold())
     return targets,ranks,options,suggested,invalid
+
+
+def worked_roles(data, analysis, guid):
+    """Show actual Toast jobs and rates observed during the selected period."""
+    names={gm.text(j.get('guid')):gm.text(j.get('title')) for j in data['jobs']}
+    groups={}
+    for r in analysis['shifts']:
+        if r['toast_id']!=guid: continue
+        key=(r['toast_job_id'],r.get('rate'))
+        groups[key]=groups.get(key,0)+float(r['hours'])
+    rows=[{'Puesto Toast':names.get(j) or 'Sin puesto identificado','Tarifa Toast':str(rate) if rate is not None else 'Sin tarifa','Horas':round(h,2),'Origen':'Turnos del periodo'} for (j,rate),h in groups.items()]
+    t=next((t for t in data['people'] if gm.text(t.get('guid'))==guid),{})
+    registered={gm.text(ref.get('guid')) for ref in t.get('jobReferences') or [] if isinstance(ref,dict) and ref.get('guid')}
+    for j in sorted(registered-{j for j,_ in groups}):
+        rows.append({'Puesto Toast':names.get(j) or 'Sin puesto identificado','Tarifa Toast':'Sin tarifa observada','Horas':0.0,'Origen':'Asignado en Toast, sin turnos'})
+    return rows
+
+
+def gusto_roles(employee):
+    return [{'Puesto Gusto':gm.text(j.get('title')) or 'Sin título','Tarifa Gusto':str(j['rate']) if j.get('rate') not in (None,'') else 'Sin tarifa','Unidad':j.get('payment_unit') or 'Sin unidad','Principal':'Sí' if j.get('primary') else 'No'} for j in employee.get('jobs',[]) or []]
+
+
+def job_options(data, employee):
+    """Only exact employee-owned UUIDs represented by the current template."""
+    code=gm.text(employee.get('employee_code'))
+    allowed={gm.title(r['title']) for r in data['effective']['template'] if r['gusto_employee_id']==code}
+    return {j['uuid']:j for j in employee.get('jobs',[]) if gm.title(j.get('title')) and gm.title(j.get('title')) in allowed} if code and gm.active(employee) else {}
+
 
 def tip_action(reason):
     return {
@@ -61,3 +89,9 @@ def tip_action(reason):
         'cuenta_sistema':'Consulta con el responsable a qué trabajador(es) corresponde el importe y corrige el reparto en Toast. No asignar a una persona al azar.',
         'registro_excluido':'Verifica por qué se excluyó el registro y corrige la correspondencia en Directorio si corresponde.',
     }.get(reason,'Revisa la fila del reporte y corrige los datos de origen antes de recalcular.')
+
+
+def action_for(data, guid, rows):
+    if guid in data['effective'].get('identity_links',{}) and not data['effective']['employees'].get(guid,{}).get('gusto_employee_id'):
+        return 'Completar perfil en Gusto','Identidad confirmada. Falta un destino laboral válido para incluir estas partidas en el CSV.'
+    return ACTIONS[primary(rows)]

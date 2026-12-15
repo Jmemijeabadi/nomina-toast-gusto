@@ -47,11 +47,11 @@ def reverse_queue(data, legacy, analysis=None):
         ids=bycode.get(m.get('gusto_employee_id'),[])
         if m.get('gusto_employee_id') and len(ids)==1: linked[ids[0]]=g; occupied[g]=ids[0]
     reserved={g:d['target'] for g,d in data['state']['employees'].items() if d.get('kind')=='employee'}
-    reserved_targets=set(reserved.values())
+    reserved_targets=set(reserved.values()) | set(eff.get('identity_links',{}).values())
     candidates=defaultdict(list)
     for t in data['people']:
         g=gm.text(t.get('guid')); m=eff['employees'].get(g,{})
-        if not g or g in occupied or g in reserved or m.get('excluir') or (t.get('deleted') and g not in worked): continue
+        if not g or g in occupied or g in reserved or g in eff.get('identity_links',{}) or m.get('excluir') or (t.get('deleted') and g not in worked): continue
         old=legacy.get(g,{})
         ranked=gm.suggestions(t,roster,old.get('gusto_employee_id') or old.get('gusto_employee_id_propuesto',''))
         preferred=gm.preferred_candidate(ranked)
@@ -64,7 +64,7 @@ def reverse_queue(data, legacy, analysis=None):
     for e in roster:
         eid=e['uuid']; code=gm.text(e.get('employee_code')); opts=sorted(candidates[eid],key=lambda x:(-x['score'],x['toast_id']))
         suggested=opts[0] if opts and opts[0]['strong'] and (len(opts)==1 or opts[0]['score']>opts[1]['score']) else None
-        status='linked' if eid in linked else 'catalog_issue' if code not in payable else 'saved_unusable' if eid in reserved_targets else 'recommended' if suggested else 'manual' if opts else 'missing'
+        status='linked' if eid in linked else 'saved_unusable' if eid in reserved_targets else 'catalog_issue' if code not in payable else 'recommended' if suggested else 'manual' if opts else 'missing'
         out.append(dict(gusto_id=eid,name=gm.name(e),code=code,status=status,toast_id=linked.get(eid),candidates=opts,suggested=suggested))
     return sorted(out,key=lambda r:({'recommended':0,'manual':1,'missing':2,'catalog_issue':3,'saved_unusable':4,'linked':5}[r['status']],r['name'].casefold()))
 
@@ -78,7 +78,8 @@ def period_issues(data, analysis):
         g,j=r['toast_id'],r['toast_job_id']; m=employees.get(g,{}); job=jobs.get(j,{})
         reasons=[]
         if not g or g not in actual: reasons.append('employee_missing_toast')
-        if not m.get('gusto_employee_id'): reasons.append('employee_excluded' if m.get('excluir') else 'employee_unlinked')
+        if not m.get('gusto_employee_id'):
+            reasons.append('employee_excluded' if m.get('excluir') else 'job_employee_catalog_incomplete' if g in eff.get('identity_links',{}) else 'employee_unlinked')
         individual=eff.get('individual_jobs',{})
         dest=individual.get((g,j),job.get('Destino','') if job.get('Estado')=='OK' else '')
         if not j or not dest: reasons.append('job_unlinked_or_missing')

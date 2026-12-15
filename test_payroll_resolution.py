@@ -24,7 +24,8 @@ class GuidedReview(unittest.TestCase):
     def test_blank_title_explained(self):
         e=deepcopy(E);e['jobs'][0]['title']='';e['email']=T['email']; d=data(roster=[e],old={})
         targets,_,_,preferred,invalid=r.identity_options(d,'toast-1',{},analysis(entry()))
-        self.assertFalse(targets); self.assertIsNone(preferred); self.assertIn('Puesto sin título',invalid[0][2])
+        self.assertIn(EMP,targets); self.assertEqual(preferred,EMP); self.assertFalse(invalid)
+        self.assertEqual(r.gusto_roles(targets[EMP])[0]['Puesto Gusto'],'Sin título'); self.assertFalse(r.job_options(d,targets[EMP]))
     def test_occupied_target_not_offered(self):
         d=data(people=[T,{**T,'guid':'toast-2'}]); targets,_,_,preferred,invalid=r.identity_options(d,'toast-2',{},analysis(entry(g='toast-2')))
         self.assertNotIn(EMP,targets);self.assertIsNone(preferred);self.assertIn('vinculado',invalid[0][2])

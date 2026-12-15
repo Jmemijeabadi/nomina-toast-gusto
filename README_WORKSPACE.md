@@ -1,6 +1,8 @@
+> **Entrada vigente:** `app.py` (RC3 identidad y puestos). `app_expert.py` sólo redirige a `app.py` por compatibilidad temporal. `app_legacy.py` conserva la interfaz anterior para pruebas, no desplegarla. Las instrucciones antiguas quedan subordinadas al modo CSV completo.
+
 # Payroll Workspace — candidato de aceptación
 
-La aplicación existente V9 (`app.py`) permanece intacta. El nuevo punto de entrada es `app_expert.py`. No cambia el motor de cálculo, la configuración de Neon, los secretos ni las operaciones de Gusto. Los únicos cambios remotos posibles son las confirmaciones explícitas de mapeo en las tablas existentes (igual que en V9). Gusto se consulta en solo lectura.
+La aplicación existente V9 (`app_legacy.py`) permanece intacta. El nuevo punto de entrada es `app.py`. No cambia el motor de cálculo, la configuración de Neon, los secretos ni las operaciones de Gusto. Los únicos cambios remotos posibles son las confirmaciones explícitas de mapeo en las tablas existentes (igual que en V9). Gusto se consulta en solo lectura.
 
 ## Qué problema resuelve
 - Una vista operativa por periodo, con calendario oficial y estado de Gusto por LLC; ausencia o ambigüedad no se toma como pendiente. Los periodos ya procesados o con estado desconocido permiten análisis y cálculo, pero no liberación para pago.
@@ -13,7 +15,7 @@ La aplicación existente V9 (`app.py`) permanece intacta. El nuevo punto de entr
 ## Cómo probar sin reemplazar producción
 
 1. Conservar la rama y app V9. Crear una rama de prueba con GitHub Desktop, copiar el ZIP al repositorio privado y revisar los archivos añadidos. No subir diagnósticos reales ni secretos.
-2. Con `requirements.txt` instalado, ejecutar `streamlit run app_expert.py` en un entorno autorizado. Alternativamente desplegar una app privada de prueba en Streamlit Cloud seleccionando `app_expert.py` como main file. No ejecutar V9 y el candidato simultáneamente contra las mismas sesiones OAuth durante la prueba; no duplicar archivos de tokens. Usar los Secrets existentes con acceso autorizado, sin generar otra clave Fernet. Las confirmaciones de mapeo en esa base son cambios reales y compartidos con V9: comenzar solo con lectura; usar una base/sandbox aislada para pruebas de escritura de mapeos si está disponible.
+2. Con `requirements.txt` instalado, ejecutar `streamlit run app.py` en un entorno autorizado. Alternativamente desplegar una app privada de prueba en Streamlit Cloud seleccionando `app.py` como main file. No ejecutar V9 y el candidato simultáneamente contra las mismas sesiones OAuth durante la prueba; no duplicar archivos de tokens. Usar los Secrets existentes con acceso autorizado, sin generar otra clave Fernet. Las confirmaciones de mapeo en esa base son cambios reales y compartidos con V9: comenzar solo con lectura; usar una base/sandbox aislada para pruebas de escritura de mapeos si está disponible.
 3. Ejecutar `python -m unittest discover -q`. La suite nueva es offline. Streamlit no está instalado en el entorno de desarrollo: las pruebas AppTest omitidas de la suite original no validan este nuevo entrypoint. No se comprobó renderizado ni la conexión real desde el candidato.
 
 ## Criterios de aceptación antes de cambiar el entrypoint de producción
@@ -36,11 +38,11 @@ El menú lateral se abre por defecto y permanece disponible: Resumen, Incidencia
 
 Los reportes de Tips Manager deben guardarse explícitamente en la pantalla Propinas. Sus bytes se mantienen exclusivamente en memoria de la sesión (no en Neon ni en GitHub) y se vuelven a validar al navegar. Cambiar de periodo, salir de sesión o cambiar de conexión descarta los reportes guardados; al seleccionar un archivo distinto se invalida la corrida anterior. La aprobación y las descargas mantienen los controles del candidato original. Historial sigue mostrando estados de Gusto, no aprobaciones durables. El cierre de sesión elimina el estado local, no revoca el OAuth.
 
-Para probar: abrir `app_expert.py`, consultar calendario, analizar periodo, usar Resolver desde Resumen, guardar un CSV válido, cambiar a Incidencias y volver a Propinas, confirmar que el reporte sigue guardado, cambiar de periodo y comprobar que se descarta. Verificar que el menú lateral cambia realmente el área de trabajo. No se habilitan escrituras en Gusto. Las 8 pruebas nuevas son offline; falta comprobar navegación y aspecto con Streamlit real. El entorno no dispone de Streamlit y no permitió instalarlo desde el índice disponible.
+Para probar: abrir `app.py`, consultar calendario, analizar periodo, usar Resolver desde Resumen, guardar un CSV válido, cambiar a Incidencias y volver a Propinas, confirmar que el reporte sigue guardado, cambiar de periodo y comprobar que se descarta. Verificar que el menú lateral cambia realmente el área de trabajo. No se habilitan escrituras en Gusto. Las 8 pruebas nuevas son offline; falta comprobar navegación y aspecto con Streamlit real. El entorno no dispone de Streamlit y no permitió instalarlo desde el índice disponible.
 
 ## Candidata de validación histórica (entrega de cierre)
 
-No modifica el motor de horas, overtime, propinas, primas, mapeos ni esquemas SQL. Mantiene Gusto en solo lectura para producción. Usar **`app_expert.py`** como punto de entrada; `app.py` conserva la interfaz anterior para las pruebas y respaldo. Sustituir todos los archivos de la entrega juntos, no únicamente el punto de entrada. Mantener los Secrets existentes y las decisiones en Neon; conservar copia de configuración personalizada antes de copiar los CSV base. No ejecutar dos consumidores OAuth simultáneamente.
+No modifica el motor de horas, overtime, propinas, primas, mapeos ni esquemas SQL. Mantiene Gusto en solo lectura para producción. Usar **`app.py`** como punto de entrada; `app_legacy.py` conserva la interfaz anterior para las pruebas y respaldo. Sustituir todos los archivos de la entrega juntos, no únicamente el punto de entrada. Mantener los Secrets existentes y las decisiones en Neon; conservar copia de configuración personalizada antes de copiar los CSV base. No ejecutar dos consumidores OAuth simultáneamente.
 
 ### Prueba operativa con 19 septiembre–2 octubre de 2026
 
@@ -63,4 +65,4 @@ Pruebas: `python -m unittest discover -q`. No incluir datos de nómina reales ni
 
 ### RC3: CSV completo en ambas LLC
 
-El flujo `app_expert.py` usa `complete_csv=True` para generar y revalidar. Las propinas de Bonita dejan de quedar en una lista manual: las partidas verificadas se serializan en las columnas existentes de Gusto. Los controles se aplican según `tip_delivery` de la corrida, no según la constante legacy. La aprobación exige cero captura manual. Los ajustes posteriores a la importación son responsabilidad de Gusto y su operador; no reimportar sin revisar. Ver la sección RC3 de `ENTREGA_PILOTO.md`, que reemplaza las instrucciones anteriores de captura manual.
+El flujo `app.py` usa `complete_csv=True` para generar y revalidar. Las propinas de Bonita dejan de quedar en una lista manual: las partidas verificadas se serializan en las columnas existentes de Gusto. Los controles se aplican según `tip_delivery` de la corrida, no según la constante legacy. La aprobación exige cero captura manual. Los ajustes posteriores a la importación son responsabilidad de Gusto y su operador; no reimportar sin revisar. Ver la sección RC3 de `ENTREGA_PILOTO.md`, que reemplaza las instrucciones anteriores de captura manual.
