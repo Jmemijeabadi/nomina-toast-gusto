@@ -25,6 +25,7 @@ import payroll_resolution as guided
 import payroll_exceptions as ex
 import payroll_exceptions_ui as exui
 import salario_minimo
+import payroll_casos as casos
 import gusto_history as gh
 import gusto_history_compare as hc
 from gusto_debug import Aliases, report as debug_report
@@ -469,7 +470,8 @@ def operator_input():
     if not actor.strip(): st.caption('Necesario solo para guardar vínculos y confirmar la nómina.')
     return actor
 
-def compact_person(c,g,found,actor,*,correction=False,job_filter=None):
+def compact_person(c,g,found,actor,*,correction=False,job_filter=None,advice=True):
+    # advice=False cuando la tarjeta del pendiente ya enseña qué hacer (payroll_casos).
     l,d,a,store,_=found[c]; e=d['effective']; people={gm.text(t.get('guid')):t for t in d['people']}; t=people.get(g,{})
     idx={x['uuid']:x for x in d['roster']+d.get('historical',[])}; linked=idx.get(e.get('identity_links',{}).get(g)); code=e['employees'].get(g,{}).get('gusto_employee_id')
     st.markdown('**'+(gm.toast_name(t) or 'Empleado sin registro en Toast')+'**')
@@ -484,17 +486,24 @@ def compact_person(c,g,found,actor,*,correction=False,job_filter=None):
         if not linked: return
     st.caption('Gusto: '+gm.name(linked))
     if not code:
-        st.warning('Empleado vinculado. '+('El perfil está inactivo o incompleto en Gusto; verifica su situación con nómina.' if not gm.active(linked) else 'Falta un puesto o código válido en Gusto. Completa el perfil laboral.')+' Después pulsa Actualizar datos.')
+        if advice:
+            try: texto=casos.accion_persona(c,g,found,legacy=tp.load_employee_map(),sucursal=LABEL[c])
+            except Exception: texto='Falta un perfil o puesto válido en Gusto. '+casos.DESARROLLO
+            st.warning(casos.md(texto))
         return
     opts=guided.job_options(d,linked)
     roles={gm.text(j.get('guid')):gm.text(j.get('title')) for j in d['jobs'] if not j.get('deleted')}
     worked={r['toast_job_id'] for r in a['shifts'] if r['toast_id']==g}
     requested=worked if correction else set(job_filter or ())
-    if not correction and not requested:
+    # Con advice=False el qué hacer exacto ya está arriba (payroll_casos): estos avisos
+    # generales lo contradecían (p. ej. "solicita apoyo a Desarrollo" para un turno sin
+    # puesto, que se corrige en Toast).
+    if not correction and not requested and advice:
         st.info('El vínculo existe. El destino no se puede resolver con el catálogo actual; solicita apoyo a Desarrollo.')
     for j in sorted(requested):
         if j not in roles or not opts:
-            st.warning('Corrige el puesto de origen o el perfil de Gusto y actualiza los datos.'); continue
+            if advice: st.warning('Corrige el puesto de origen o el perfil de Gusto y actualiza los datos.')
+            continue
         current=av.resolve(e.get('individual_jobs',{}),e['jobs'],g,j,l['short'],roles[j])
         choices=[None,*opts]; existing=next((i for i,x in opts.items() if gm.title(x['title'])==gm.title(current)),None)
         st.caption('Toast: '+roles[j]+' · '+fmt(sum(x['hours'] for x in a['shifts'] if x['toast_id']==g and x['toast_job_id']==j))+' h · '+', '.join(sorted({str(x.get('rate') or 'sin tarifa') for x in a['shifts'] if x['toast_id']==g and x['toast_job_id']==j})))
@@ -519,15 +528,15 @@ def tips_confirmation(result,signature):
 def save_tip_decision(found):
     return lambda c,k,src,tgt,reason,op:save_resolution(c,found,k,src,tgt,reason,op)
 
-def compact_tip(r,found,reports,period,actor):
+def compact_tip(r,found,reports,period,actor,advice=True):
     if r['reason'] in ('nombre_ambiguo','confirmacion_propina_no_vigente'):
         # La misma tarjeta que en Desarrollo: evidencia de TODOS los candidatos (horas y
         # puestos en Toast, destino en Gusto), motivo obligatorio y la opción de retirar
         # una confirmación anterior. Antes el operador veía solo a los elegibles, sin horas.
         exui.tip_panel(r,found,reports,period,actor,save_tip_decision(found))
         return
-    st.write(r['employee']+' · '+r['job']+' · '+usd(r['total']))
-    st.info('Corrige el reparto en Toast y vuelve a cargar el reporte.' if r['reason']=='cuenta_sistema' else 'Verifica el empleado y puesto en Toast y Gusto. Corrige el origen si corresponde y actualiza los datos.')
+    st.write(casos.md(r['employee']+' · '+r['job']+' · '+usd(r['total'])))
+    if advice: st.info(casos.md(casos.accion_propina(r)))
 
 def confirmed_tip_rows(found,result,reports,period,actor):
     """Filas de propinas que ya entraron al CSV por una confirmación del operador: verlas y retirarlas."""
@@ -542,31 +551,47 @@ def confirmed_tip_rows(found,result,reports,period,actor):
         st.caption('Cada fila entró al CSV por una confirmación guardada. Si alguna persona está mal, retírala y vuelve a confirmar con la evidencia.')
         for r in rows: exui.tip_panel(r,found,reports,period,actor,save_tip_decision(found))
 
-def compact_pending(found,result,reports,period,actor,blockers):
+def pending_table(found,result,blockers):
+    """Pendientes de action_cases y la tabla de payroll_casos: qué falta y qué hacer."""
     cases=ux.action_cases(found,result,gm,delivery)
+    rows,by_case,explained=casos.tabla(found,result,cases,blockers,LABEL,legacy=tp.load_employee_map())
+    return cases,rows,by_case,explained
+
+def show_case_table(rows):
+    st.table(pd.DataFrame([{k:casos.md(r[k]) for k in casos.COLUMNAS} for r in rows],columns=casos.COLUMNAS),hide_index=True)
+
+def compact_pending(found,result,reports,period,actor,blockers,processed=False):
+    cases,rows,by_case,explained=pending_table(found,result,blockers)
     if not cases and not blockers: return
-    st.subheader(f'{len(cases)} pendientes por resolver' if cases else 'Revisión necesaria')
-    st.caption('Selecciona un pendiente. Al guardar, se recalcula la vista previa. Las diferencias salariales son informativas.')
+    # Una fila por caso con lo que hay que hacer y dónde. Antes se veía un pendiente a la
+    # vez, con el motivo del motor ("pagarle a mano"), y una lista de mensajes técnicos
+    # que repetían los mismos casos como si fueran problemas distintos.
+    st.subheader('Qué falta para poder descargar')
+    st.caption('Una fila por caso. Si lo corriges en Gusto o en los turnos de Toast, pulsa Actualizar datos. Si cambias el reparto de propinas, vuelve a bajar el reporte y, aquí, pulsa Quitar reporte guardado y sube el nuevo. Si lo resuelves aquí, la vista previa se recalcula sola. Las diferencias de tarifa son solo avisos y no están en esta tabla.')
+    if processed:
+        # Un periodo ya procesado pudo dejar a alguien sin pagar (sus horas no estaban en el CSV). Pero
+        # la tabla usa los datos de hoy (alguien dado de baja después sale aquí aunque sí se le
+        # pagó): se dice como algo que hay que revisar, no como hecho.
+        st.warning('Este periodo ya se procesó en Gusto, y esta tabla usa los datos de hoy de Toast y Gusto, no los de cuando se procesó. Antes de pagar algo aparte, revisa en Gusto la nómina de ese periodo: si a una persona de la tabla de verdad no se le pagaron esas horas o propinas (ni en el CSV ni a mano), págaselas en Gusto con una nómina off-cycle y corrige la causa para que no se repita.')
+    show_case_table(rows)
     if cases:
         ids=list(cases)
         if S.get('compact_case') not in ids: S['compact_case']=ids[0]
-        k=st.selectbox('Pendiente',ids,format_func=lambda k:cases[k]['label'],key='compact_case')
+        k=st.selectbox('Ver o resolver un caso',ids,format_func=lambda k:cases[k]['label'],key='compact_case')
         case=cases[k]; c=case['company']
         with st.container(border=True):
+            st.info(casos.md(by_case[k]['Qué hacer']))
             if case['kind']=='person':
-                st.caption('Sin incluir: '+fmt(case['hours'])+' h · '+usd(case['tips'])+' en propinas/cargos')
-                if case.get('reasons'): st.caption('Motivo: '+'; '.join(case['reasons']))
-                compact_person(c,case['person'],found,actor,job_filter=case['jobs'])
-            elif case['kind']=='time':
-                st.warning('Corrige el turno abierto de '+case['name']+' en Toast ('+case['date']+'). Después pulsa Actualizar datos.')
-            else: compact_tip(case['row'],found,reports,period,actor)
+                st.caption(casos.md('Sin incluir: '+by_case[k]['Qué está pendiente']))
+                compact_person(c,case['person'],found,actor,job_filter=case['jobs'],advice=False)
+            elif case['kind']=='tip': compact_tip(case['row'],found,reports,period,actor,advice=False)
     if blockers:
-        # Sin tarjeta, el operador solo veía "Revisión necesaria" y no sabía qué faltaba.
-        with st.expander('Por qué la descarga sigue bloqueada',expanded=not cases):
+        with st.expander('Mensajes técnicos del control de descarga',expanded=False):
             for b in blockers:
                 for cc in C: b=b.replace(cc,LABEL[cc])
-                st.write('• '+b.replace('$','\\$'))
-            st.caption('Si después de corregir los pendientes sigue bloqueada, pide apoyo a Desarrollo con el diagnóstico.')
+                st.write('• '+casos.md(b))
+            if set(blockers)<=explained: st.caption('Todos salen de los casos de la tabla: desaparecen al resolverlos.')
+            else: st.caption('Los que no salen de un caso de la tabla tienen ahí su propia fila. Si después de resolver todo la descarga sigue bloqueada, pide apoyo a Desarrollo con el diagnóstico.')
 
 missing_secrets=[name for name,ok in (('Gusto',gs.configured()),('Toast',bool(secret('TOAST_CLIENT_ID').strip() and secret('TOAST_CLIENT_SECRET').strip()))) if not ok]
 if missing_secrets:
@@ -923,16 +948,23 @@ with st.container(border=True):
         flag('CSV completos · listos para aprobar','good')
     release_area=st.container()
     if not technical:
-        if blockers: compact_pending(found,result,reports,period,actor,blockers)
+        if blockers: compact_pending(found,result,reports,period,actor,blockers,processed=historical)
         confirmed_tip_rows(found,result,reports,period,actor)
     detail_mode=st.radio('Opciones adicionales',['Vista previa','Resolver pendientes','Análisis y conciliación','Historial de decisiones'],horizontal=True,key='review_detail_mode') if technical else 'Vista previa'
     trace=result.get('tip_trace',[])
     # All details are opt-in; do not render diagnostic tables before the payroll rows.
     if detail_mode=='Resolver pendientes':
         st.button('Ir a empleados y puestos',on_click=go,args=('Incidencias',),type='primary')
+        if blockers:
+            # La misma tabla que ve el operador; aquí no hay tarjeta abajo ni reportes, así
+            # que el qué hacer apunta a Preparar nómina.
+            st.markdown('**Qué falta para poder descargar**')
+            show_case_table([{**r,'Qué hacer':casos.para_desarrollo(r['Qué hacer'])} for r in pending_table(found,result,blockers)[1]])
         if delivery.has_pending(result):
             pending_rows=delivery.pending_rows(result)
-            st.dataframe([{'Sucursal':LABEL.get(r['Empresa'],r['Empresa']),'Empleado':r['Empleado'],'Puesto':r['Puesto'],'Horas':r['Horas'],'Primas (h)':r['Primas'],'Propinas y cargos (USD)':r['Total_propinas'],'Qué hacer':guided.tip_action(r['Motivo']) if r['Tipo']=='Propinas / cargos' else r['Accion']} for r in pending_rows],hide_index=True,width='stretch')
+            # Detalle por partida; qué hacer está en la tabla de arriba, que usa el estado
+            # actual de Gusto en lugar del texto del motor ("pagarle a mano").
+            st.dataframe([{'Sucursal':LABEL.get(r['Empresa'],r['Empresa']),'Empleado':r['Empleado'],'Puesto':r['Puesto'],'Horas':r['Horas'],'Primas (h)':r['Primas'],'Propinas y cargos (USD)':r['Total_propinas'],'Motivo':casos.MOTIVO_PROPINA.get(r['Motivo'],r['Motivo']) if r['Tipo']=='Propinas / cargos' else r['Motivo']} for r in pending_rows],hide_index=True,width='stretch')
         else: st.info('No hay partidas retenidas. Si la descarga está bloqueada, consulta los motivos en Análisis y conciliación.')
         if blockers and not delivery.has_pending(result):
             st.button('Ver motivos de bloqueo',on_click=lambda: S.update(review_detail_mode='Análisis y conciliación'),key='review_show_analysis')

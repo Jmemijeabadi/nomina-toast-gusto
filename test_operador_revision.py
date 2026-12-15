@@ -8,6 +8,8 @@ from unittest.mock import MagicMock, Mock
 import unittest
 import gusto_mapping as gm
 import payroll_delivery as delivery
+import pandas as pd
+import payroll_casos as casos
 import payroll_exceptions as ex
 import payroll_workspace as w
 import workspace_ui_state as ux
@@ -34,7 +36,7 @@ class TipCards(unittest.TestCase):
     def env(self,tip_rows=None):
         reports={A:{'digest':'d'*64,'rows':[{'employee':'Ana','job':'Server','hours':5,'cash':0,'non_cash':12.5,'gratuity':0}]}}
         found={A:(None,{'state':{'tip_rows':tip_rows or {}},'revision':1},None,None,None)}
-        ns=dict(st=MagicMock(),exui=SimpleNamespace(tip_panel=Mock()),ex=ex,usd=lambda x:f'${x}',save_resolution=Mock())
+        ns=dict(st=MagicMock(),exui=SimpleNamespace(tip_panel=Mock()),ex=ex,usd=lambda x:f'${x}',save_resolution=Mock(),casos=casos)
         load(('save_tip_decision','compact_tip','confirmed_tip_rows'),ns)
         return ns,found,reports
 
@@ -45,8 +47,14 @@ class TipCards(unittest.TestCase):
             ns['compact_tip'](row(reason=reason),found,reports,P,'Tany')
             ns['exui'].tip_panel.assert_called_once()
         ns['exui'].tip_panel.reset_mock()
-        ns['compact_tip'](row(reason='cuenta_sistema',status='cuenta_no_persona'),found,reports,P,'Tany')
-        ns['exui'].tip_panel.assert_not_called(); ns['st'].info.assert_called()
+        cuenta=row(reason='cuenta_sistema',status='cuenta_no_persona',employee='Online Ordering')
+        ns['compact_tip'](cuenta,found,reports,P,'Tany')
+        ns['exui'].tip_panel.assert_not_called()
+        ns['st'].info.assert_called_once_with(casos.md(casos.accion_propina(cuenta)))
+        # En la tarjeta de un pendiente, el qué hacer ya está arriba: no se repite.
+        ns['st'].info.reset_mock()
+        ns['compact_tip'](cuenta,found,reports,P,'Tany',advice=False)
+        ns['st'].info.assert_not_called()
 
     def test_confirmed_rows_can_be_reviewed_and_withdrawn(self):
         reports={A:{'digest':'d'*64,'rows':[{'employee':'Ana','job':'Server','hours':5,'cash':0,'non_cash':12.5,'gratuity':0}]}}
@@ -68,11 +76,19 @@ class TipCards(unittest.TestCase):
 
 
 class BlockedWithoutCards(unittest.TestCase):
-    def test_reasons_are_listed_when_there_is_no_card(self):
+    def test_blockers_without_a_case_get_their_own_row(self):
         st=MagicMock(); S={}
-        ns=load(('compact_pending',),dict(st=st,S=S,ux=SimpleNamespace(action_cases=Mock(return_value={})),gm=gm,delivery=delivery,C=w.COMPANIES,LABEL=w.LABEL,fmt=str,usd=str,compact_person=Mock(),compact_tip=Mock()))
+        ns=load(('pending_table','show_case_table','compact_pending'),dict(st=st,S=S,ux=SimpleNamespace(action_cases=Mock(return_value={})),gm=gm,delivery=delivery,casos=casos,pd=pd,tp=SimpleNamespace(load_employee_map=lambda:{}),C=w.COMPANIES,LABEL=w.LABEL,fmt=str,usd=str,compact_person=Mock(),compact_tip=Mock()))
         ns['compact_pending']({},{},{},P,'Tany',[A+': turnos abiertos.','Faltan $5.00 en el cuadre.'])
-        st.expander.assert_called_once_with('Por qué la descarga sigue bloqueada',expanded=True)
+        st.subheader.assert_called_once_with('Qué falta para poder descargar')
+        frame=st.table.call_args.args[0]
+        self.assertEqual(list(frame['Caso']),['Turnos abiertos','Control de la app'])
+        self.assertEqual(list(frame['Sucursal']),[w.LABEL[A],'—'])
+        self.assertEqual(frame['Qué está pendiente'][1],'Faltan \\$5.00 en el cuadre.')
+        self.assertEqual(frame['Qué hacer'][1],casos.DESARROLLO)
+        st.selectbox.assert_not_called()
+        # Los mensajes técnicos siguen a la mano, pero cerrados y debajo de la tabla.
+        st.expander.assert_called_once_with('Mensajes técnicos del control de descarga',expanded=False)
         written=[c.args[0] for c in st.write.call_args_list]
         self.assertIn('• '+w.LABEL[A]+': turnos abiertos.',written)
         self.assertIn('• Faltan \\$5.00 en el cuadre.',written)
