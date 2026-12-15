@@ -5,6 +5,7 @@ import ast
 import csv
 from datetime import datetime, timezone
 from io import StringIO
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -13,6 +14,7 @@ import pandas as pd
 import gusto_export as ge
 import payroll_delivery as delivery
 import payroll_workspace as w
+import workspace_ui_state as ux
 from test_payroll_workspace import P, states
 from test_payroll_delivery import fixture, complete_fixture
 
@@ -44,7 +46,7 @@ class Screen:
     def __getattr__(self,name): return lambda *args,**kwargs: self.events.append((name,*args))
 
 
-def setup(data, *, processed=False, loaded=True, cached=True):
+def setup(data, *, processed=False, loaded=True, cached=True, technical=False):
     r,reports=data
     if not loaded: reports={}
     stamp=datetime(2026,12,15,18,tzinfo=timezone.utc)
@@ -59,7 +61,7 @@ def setup(data, *, processed=False, loaded=True, cached=True):
     ui=SimpleNamespace(snapshot=Mock(return_value=snap),current_revisions=Mock(return_value=rev))
     def invalidate():
         S.pop('expert_run',None);S.pop('expert_approval',None)
-    return dict(NS, st=st,S=S,C=w.COMPANIES,LABEL=w.LABEL,w=w,delivery=delivery,ge=engine,ui=ui,gs=SimpleNamespace(connection_identity=lambda:identity,compare_run=lambda *x:r['gusto_run_audit']),
+    return dict(NS, technical=technical,actor="Test",compact_pending=Mock(),ZoneInfo=ZoneInfo,ux=ux,record_run_connections=Mock(),render_connection_status=Mock(), st=st,S=S,C=w.COMPANIES,LABEL=w.LABEL,w=w,delivery=delivery,ge=engine,ui=ui,gs=SimpleNamespace(connection_identity=lambda:identity,compare_run=lambda *x:r['gusto_run_audit']),
                 now=lambda:stamp,closed=lambda _:True,period=P,states=ss,reports=reports,issues=[],found={c:(None,{'revision':1,'time':stamp},None,None,None) for c in w.COMPANIES},
                 current=cached,fmt=lambda x:f'{float(x):.2f}',usd=lambda x:f'${float(x):.2f}',flag=lambda *x:None,go=lambda *x:None,invalidate=invalidate,toast=lambda:None,
                 error=Mock(),historical_panel=Mock(),timedelta=__import__('datetime').timedelta)
@@ -87,8 +89,13 @@ class PreviewFirstTests(unittest.TestCase):
         self.assertTrue(any(e[0]=='button' and e[2].get('disabled') and e[1].startswith('Descargar ambos') for e in events))
         self.assertFalse(any(e[0]=='download' for e in events))
         self.assertFalse(any(e[0]=='expander' and 'Cuadre' in e[1] for e in events))
-        self.assertLess(next(i for i,e in enumerate(events) if e[0]=='table'),next(i for i,e in enumerate(events) if e[0]=='radio'))
+        self.assertFalse(any(e[0]=='radio' for e in events)); env['compact_pending'].assert_called_once()
         self.assertFalse(env['ge'].build.called)
+
+    def test_technical_review_remains_available(self):
+        env=setup(fixture(),technical=True); events=run(env)
+        self.assertTrue(any(e[0]=='radio' for e in events)); env['compact_pending'].assert_not_called()
+        self.assertLess(next(i for i,e in enumerate(events) if e[0]=='table'),next(i for i,e in enumerate(events) if e[0]=='radio'))
 
     def test_processed_period_still_displays_both_tables(self):
         env=setup(complete_fixture(),processed=True); events=run(env)
@@ -110,6 +117,6 @@ class PreviewFirstTests(unittest.TestCase):
     def test_no_false_preview_if_reports_missing(self):
         env=setup(fixture(),loaded=False,cached=False); events=run(env)
         self.assertFalse(any(e[0]=='table' for e in events));env['ge'].build.assert_not_called()
-        self.assertTrue(any(e[0]=='button' and e[1]=='Ir a propinas' for e in events))
+        self.assertTrue(any(e[0]=='caption' and 'Carga los reportes' in e[1] for e in events))
 
 if __name__=='__main__': unittest.main()

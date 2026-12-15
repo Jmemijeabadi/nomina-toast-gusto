@@ -49,7 +49,7 @@ class WorkflowV9Tests(TestCase):
         import payroll_workspace as w
         self.assertTrue({'Incidencias','Propinas','Revisar y exportar'}.issubset(w.NAVIGATION))
         source=(ROOT/'app.py').read_text()
-        self.assertIn("if page=='Propinas':",source)
+        self.assertIn("if page=='Preparar nómina':",source)
         self.assertIn('st.file_uploader(',source)
         self.assertIn('expert_tip_inputs',source)
 

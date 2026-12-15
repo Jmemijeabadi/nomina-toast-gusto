@@ -1,0 +1,90 @@
+"""Regression contracts for operator workflow and technical access (offline)."""
+from datetime import datetime, timezone, timedelta
+from pathlib import Path
+import ast
+import json
+import unittest
+import workspace_ui_state as ux
+import gusto_mapping as gm
+import payroll_delivery as delivery
+from payroll_workspace import COMPANIES
+
+A,B=COMPANIES
+NOW=datetime(2026,12,15,18,tzinfo=timezone.utc)
+
+class DevelopmentAccess(unittest.TestCase):
+    def test_distinct_password_required(self):
+        for secret in ('','  ','operator'):
+            s={};self.assertFalse(ux.authenticate(s,secret,secret,'operator',NOW));self.assertFalse(ux.unlocked(s,secret,NOW))
+    def test_correct_password_expires_and_reconfiguration_revokes(self):
+        s={};self.assertTrue(ux.authenticate(s,'developer','developer','operator',NOW));self.assertTrue(ux.unlocked(s,'developer',NOW));self.assertFalse(ux.unlocked(s,'changed',NOW));self.assertFalse(ux.unlocked(s,'developer',NOW+ux.DEV_TTL));self.assertNotIn('developer',str(s))
+    def test_wrong_password_and_lock(self):
+        s={};ux.authenticate(s,'developer','developer','operator',NOW);self.assertFalse(ux.authenticate(s,'wrong','developer','operator',NOW));self.assertFalse(ux.unlocked(s,'developer',NOW));ux.authenticate(s,'developer','developer','operator',NOW);ux.lock(s);self.assertFalse(ux.unlocked(s,'developer',NOW))
+    def test_navigation_guard_before_technical_configuration(self):
+        source=Path(__file__).with_name('app.py').read_text(); tree=ast.parse(source)
+        self.assertIn("NAV=('Preparar nómina','Empleados','Historial','Desarrollo')",source)
+        self.assertIn("if technical:\n    require_development()",source)
+        self.assertLess(source.index('    require_development()'),source.index("if page=='Configuración':"))
+        self.assertIn('if processed and technical:',source)
+        self.assertIn("if technical:\n        with st.expander('Descargar archivos de revisión",source)
+        self.assertTrue(any(isinstance(n,ast.FunctionDef) and n.name=='require_development' for n in tree.body))
+
+class ConnectionStatus(unittest.TestCase):
+    def test_secret_is_not_connection_proof(self):
+        self.assertEqual(ux.connection_status({'APP_PASSWORD':'x'},'Gusto',COMPANIES,NOW),('Sin verificar',None))
+    def test_both_companies_must_be_successful_and_current(self):
+        s={};ux.record(s,'Gusto',A,True,NOW,'Calendario');self.assertEqual(ux.connection_status(s,'Gusto',COMPANIES,NOW)[0],'Consulta pendiente');ux.record(s,'Gusto',B,True,NOW+timedelta(seconds=1),'Calendario');self.assertEqual(ux.connection_status(s,'Gusto',COMPANIES,NOW+timedelta(seconds=2)),('Conectado',NOW));self.assertEqual(ux.connection_status(s,'Gusto',COMPANIES,NOW+timedelta(minutes=16))[0],'No actualizado')
+    def test_failure_does_not_reuse_old_success_as_green(self):
+        s={}
+        for c in COMPANIES: ux.record(s,'Toast',c,True,NOW,'Turnos',('2026-11-28','2026-12-11'))
+        ux.record(s,'Toast',A,False,NOW+timedelta(seconds=1),'Consulta fallida');self.assertEqual(ux.connection_status(s,'Toast',COMPANIES,NOW+timedelta(seconds=2)),('Consulta pendiente',NOW));self.assertEqual(ux.connection_status(s,'Gusto',COMPANIES,NOW)[0],'Sin verificar');json.dumps(ux.public_checks(s))
+    def test_connection_ping_is_not_period_refresh(self):
+        s={};ux.record(s,'Toast',A,True,NOW,'Turnos',('2026-11-28','2026-12-11'));ux.record(s,'Toast',A,True,NOW+timedelta(minutes=1),'Sucursales');e=s['connection_checks']['Toast'][A];self.assertEqual(e['data_at'],NOW);self.assertNotEqual(e['success'],e['data_at'])
+
+class ActionCases(unittest.TestCase):
+    def setUp(self):
+        self.d={'people':[{'guid':'p','firstName':'Person'},{'guid':'q','firstName':'Other'}], 'jobs':[{'guid':'j','title':'Expo'}], 'effective':{'identity_links':{'p':'p-id','q':'q-id'},'employees':{'p':{'gusto_employee_id':None},'q':{'gusto_employee_id':'q-code'}}}}
+        self.a={'shifts':[{'toast_id':'p','toast_job_id':'j','hours':50},{'toast_id':'q','toast_job_id':'j','hours':20}], 'people':{'p':50,'q':20}}
+        self.summary={'rows':[{'person':'q','category':'wages','job':'j'}]}
+        self.found={A:(None,self.d,self.a,None,self.summary)}
+        self.r={'held_back':[{'toast_guid':'p','horas':50,'prima':0,'tips':136.08}],'gusto_shift_snapshot':{A:[{'toast_guid':'p'},{'toast_guid':'q'}]},'tip_trace':[dict(company=A,row=2,employee='Person',job='Expo',cash=0,non_cash=136.08,gratuity=0,total=136.08,status='identidad_pendiente',reason='vinculo_no_verificado',toast_guid='p',candidates=['p']),dict(company=A,row=3,employee='Online Ordering',job='System',cash=0,non_cash=38.22,gratuity=0,total=38.22,status='cuenta_no_persona',reason='cuenta_sistema',toast_guid=None,candidates=[])]}
+    def test_only_pending_actions_not_advisory_wages(self):
+        cases=ux.action_cases(self.found,self.r,gm,delivery);self.assertEqual(len(cases),2);p=cases['person',A,'p'];self.assertEqual(p['hours'],50);self.assertEqual(p['tips'],136.08);self.assertIn('Completar perfil',p['label']);self.assertNotIn(('person',A,'q'),cases);self.assertIn(('tip',A,3),cases)
+    def test_tip_only_person_still_gets_action(self):
+        self.d['effective']['identity_links'].pop('p');self.a['shifts']=[];self.r['held_back']=[];cases=ux.action_cases(self.found,self.r,gm,delivery);self.assertIn('Vincular empleado',cases['person',A,'p']['label'])
+    def test_resolved_cases_disappear(self):
+        self.r['held_back']=[];self.r['tip_trace']=[];self.assertEqual(ux.action_cases(self.found,self.r,gm,delivery),{})
+    def test_open_turn_action(self):
+        self.a['shifts'][1].update(open=True,date='2026-12-01');cases=ux.action_cases(self.found,self.r,gm,delivery);self.assertIn(('time',A,'q','2026-12-01'),cases)
+
+class ActualUIFunctions(unittest.TestCase):
+    def function(self,name,ns):
+        src=Path(__file__).with_name('app.py').read_text(); tree=ast.parse(src)
+        f=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name==name)
+        exec(compile(ast.Module(body=[f],type_ignores=[]),'app.py','exec'),ns)
+        return ns[name]
+    def test_direct_navigation_requires_second_password(self):
+        from unittest.mock import Mock, MagicMock
+        class Stop(Exception): pass
+        st=MagicMock();st.stop.side_effect=Stop;st.form_submit_button.return_value=False;st.button.return_value=False
+        s={'expert_access':True,'main_nav':'Desarrollo'}; ns={'S':s,'ux':ux,'st':st,'secret':lambda k:{'DEVELOPMENT_PASSWORD':'developer','APP_PASSWORD':'operator'}[k],'now':lambda:NOW}
+        gate=self.function('require_development',ns)
+        with self.assertRaises(Stop): gate()
+        ux.authenticate(s,'developer','developer','operator',NOW);gate()
+        ux.lock(s)
+        with self.assertRaises(Stop): gate()
+    def test_check_connections_calls_real_read_paths_independently(self):
+        from unittest.mock import Mock, MagicMock
+        s={'expert_approval':('old','operator')};toast=Mock(); locations=Mock(side_effect=RuntimeError('simulated Toast failure')); calendar=Mock();ui=Mock()
+        check=self.function('check_connections',{'S':s,'toast':toast,'toast_locations':locations,'refresh_calendar':calendar,'ui':ui})
+        check();calendar.assert_called_once();locations.assert_called_once();ui.record_error.assert_called_once();self.assertNotIn('expert_approval',s)
+    def test_last_period_read_does_not_follow_a_different_period_or_ping(self):
+        s={};p=('2026-11-28','2026-12-11')
+        for c in COMPANIES: ux.record(s,'Toast',c,True,NOW,'Turnos',p)
+        ux.record(s,'Toast',B,True,NOW+timedelta(minutes=1),'Sucursales')
+        self.assertEqual(ux.period_read_times(s,COMPANIES,p)['Toast'],NOW)
+        self.assertIsNone(ux.period_read_times(s,COMPANIES,('2026-12-12','2026-12-25'))['Toast'])
+    def test_preview_shows_actual_source_times_not_fake_current_time(self):
+        r={'by_company':{A:[],B:[]},'toast_leido_en':NOW,'gusto_run_audit':{A:{'time':NOW.isoformat()},B:{'time':(NOW+timedelta(seconds=1)).isoformat()}}}
+        self.assertEqual(ux.run_read_times(r,COMPANIES),{'Toast':NOW,'Gusto':NOW})
+        r['gusto_run_audit'][B]['error']='not verified';self.assertIsNone(ux.run_read_times(r,COMPANIES)['Gusto'])

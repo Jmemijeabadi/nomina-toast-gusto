@@ -1,3 +1,5 @@
+> **Guía vigente: [README_OPERACION.md](README_OPERACION.md).** Esta versión usa `app.py`, una pantalla Preparar nómina y Desarrollo con contraseña separada. Las secciones históricas siguientes documentan versiones anteriores; no seguir sus pasos de navegación o políticas supersedidas.
+
 > **Entrada única vigente:** `app.py` (RC3 identidad y puestos). Las instrucciones antiguas quedan subordinadas al modo CSV completo.
 
 # Nómina Toast–Gusto | Piloto de entrega
