@@ -25,6 +25,11 @@ func = next(n for n in TREE.body if isinstance(n, ast.FunctionDef) and n.name=='
 exec(compile(ast.Module(body=[func], type_ignores=[]), 'app.py', 'exec'), NS)
 preview = NS['smart_import_preview']
 PAGE = compile(SOURCE[SOURCE.index('# Preview and release are deliberately independent'):], 'app.py:review', 'exec')
+# Funciones de app.py que la página llama y que se prueban de verdad (no simuladas).
+HELPERS = [n for n in TREE.body if (isinstance(n, ast.FunctionDef) and n.name=='tips_confirmation')
+           or (isinstance(n, ast.Assign) and any(getattr(t,'id',None)=='TIP_COLUMNS' for t in n.targets))]
+def with_helpers(env):
+    exec(compile(ast.Module(body=HELPERS, type_ignores=[]), 'app.py', 'exec'), env); return env
 
 class Stop(Exception): pass
 
@@ -62,10 +67,10 @@ def setup(data, *, processed=False, loaded=True, cached=True, technical=False):
     ui=SimpleNamespace(snapshot=Mock(return_value=snap),current_revisions=Mock(return_value=rev))
     def invalidate():
         S.pop('expert_run',None);S.pop('expert_approval',None)
-    return dict(NS, technical=technical,actor="Test",compact_pending=Mock(),confirmed_tip_rows=Mock(),save_tip_decision=lambda found:Mock(),ZoneInfo=ZoneInfo,ux=ux,record_run_connections=Mock(),render_connection_status=Mock(), st=st,S=S,C=w.COMPANIES,LABEL=w.LABEL,w=w,delivery=delivery,ge=engine,ui=ui,gs=SimpleNamespace(connection_identity=lambda:identity,compare_run=lambda *x:r['gusto_run_audit']),
+    return with_helpers(dict(NS, technical=technical,actor="Test",compact_pending=Mock(),confirmed_tip_rows=Mock(),save_tip_decision=lambda found:Mock(),ZoneInfo=ZoneInfo,ux=ux,record_run_connections=Mock(),render_connection_status=Mock(), st=st,S=S,C=w.COMPANIES,LABEL=w.LABEL,w=w,delivery=delivery,ge=engine,ui=ui,gs=SimpleNamespace(connection_identity=lambda:identity,compare_run=lambda *x:r['gusto_run_audit']),
                 now=lambda:stamp,closed=lambda _:True,period=P,states=ss,reports=reports,issues=[],found={c:(None,{'revision':1,'time':stamp},None,None,None) for c in w.COMPANIES},
                 current=cached,fmt=lambda x:f'{float(x):.2f}',usd=lambda x:f'${float(x):.2f}',flag=lambda *x:None,go=lambda *x:None,invalidate=invalidate,toast=lambda:None,
-                error=Mock(),historical_panel=Mock(),timedelta=__import__('datetime').timedelta)
+                error=Mock(),historical_panel=Mock(),timedelta=__import__('datetime').timedelta))
 
 
 def run(env):
@@ -135,6 +140,28 @@ class PreviewFirstTests(unittest.TestCase):
         env['ui'].snapshot.side_effect=refreshed
         run(env);run(env);run(env)
         env['ge'].build.assert_called_once();env['error'].assert_called_once()
+
+    def test_tips_in_check_need_their_own_confirmation(self):
+        # Bonita capturaba estas propinas como Cash Tips: si ya se entregaron en efectivo,
+        # el CSV las pagaría otra vez en el cheque.
+        def confirm_button(answer):
+            env=setup(complete_fixture()); env['S']['expert_operator_saved']='Tany'
+            env['st'].checkbox=lambda label,key='',**kw: answer(key)
+            events=run(env)
+            return events,next(e for e in events if e[0]=='button' and e[1]=='Confirmar nómina')
+        events,button=confirm_button(lambda key: key.startswith('expert_check_'))
+        self.assertTrue(button[2]['disabled'])
+        self.assertTrue(any(e[0]=='caption' and 'paycheck_tips' in e[1] and '$10.00' in e[1] for e in events))
+        _,button=confirm_button(lambda key: True)
+        self.assertFalse(button[2]['disabled'])
+
+    def test_no_tips_in_check_needs_no_extra_confirmation(self):
+        env=setup(complete_fixture()); r=env['S']['expert_run']['result']
+        for rows in r['by_company'].values():
+            for x in rows: x['paycheck_tips']=''
+        env['st'].checkbox=Mock(return_value=False)
+        self.assertIs(env['tips_confirmation'](r,'sig'),True)
+        env['st'].checkbox.assert_not_called()
 
     def test_no_false_preview_if_reports_missing(self):
         env=setup(fixture(),loaded=False,cached=False); events=run(env)

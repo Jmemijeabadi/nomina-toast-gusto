@@ -493,6 +493,20 @@ def compact_person(c,g,found,actor,*,correction=False,job_filter=None):
         if st.button('Guardar puesto',disabled=not dest or not actor.strip(),key=f'compact_job_save_{c}_{g}_{j}'):
             b=av.binding(g,j,linked['uuid'],dest,'Puesto confirmado por nómina'); save(l,d,store,b['kind'],b['source'],b['target'],actor)
 
+TIP_COLUMNS=('paycheck_tips','cash_tips','custom_earning_distributed_service_charges')
+
+def tips_confirmation(result,signature):
+    """paycheck_tips se paga en el cheque. Si esas propinas ya se entregaron en efectivo,
+    importar el CSV las pagaría dos veces. Quien confirma ve los totales y lo declara."""
+    totals={c:{k:sum((delivery.number(r.get(k)) for r in result.get('by_company',{}).get(c,[])),delivery.ZERO) for k in TIP_COLUMNS} for c in C}
+    if not any(t['paycheck_tips'] for t in totals.values()): return True
+    st.markdown('**Propinas en estos archivos**')
+    for c in C:
+        t=totals[c]
+        st.caption(f"{LABEL[c]}: {usd(t['paycheck_tips'])} en el cheque (paycheck_tips) · {usd(t['cash_tips'])} como efectivo ya entregado (cash_tips) · {usd(t['custom_earning_distributed_service_charges'])} en cargos de servicio")
+    st.warning('Las propinas en cheque se pagan con esta nómina. En Plaza Bonita se capturaban como Cash Tips, es decir, ya entregadas en efectivo: si alguna de estas ya se entregó en efectivo, no importes, porque se pagaría dos veces, y avisa a Desarrollo.')
+    return st.checkbox('Confirmo que las propinas en cheque no se entregaron ya en efectivo.',key='expert_tips_check_'+signature)
+
 def save_tip_decision(found):
     return lambda c,k,src,tgt,reason,op:save_resolution(c,found,k,src,tgt,reason,op)
 
@@ -995,8 +1009,9 @@ with st.container(border=True):
             st.stop()
         st.subheader('Descargar archivos para importar en Gusto')
         signature=run['sig']; actor=st.text_input('Responsable de revisión',value=S.get('expert_operator_saved',''),key='expert_final_actor') if technical else S.get('expert_operator_saved','')
+        tips_ok=tips_confirmation(result,signature)
         checked=st.checkbox('Confirmo que esta nómina no se ha pagado, revisé los totales y las tarifas aplicables e importaré los dos archivos una sola vez.',key='expert_check_'+signature)
-        if st.button('Confirmar nómina',disabled=bool(blockers) or not checked or not actor.strip() or not w.pending_period(states),type='primary'):
+        if st.button('Confirmar nómina',disabled=bool(blockers) or not checked or not tips_ok or not actor.strip() or not w.pending_period(states),type='primary'):
             S.pop('expert_approval',None)
             try:
                 with st.spinner('Verificando nuevamente los datos antes de liberar…'):
@@ -1018,7 +1033,7 @@ with st.container(border=True):
                 invalidate(); ui.record_error('approve',e); st.error('No se pudo confirmar que el resultado siga vigente. Vuelve a calcular antes de exportar.'); st.stop()
         approved=S.get('expert_approval')==(signature,actor.strip())
         fresh=bool(S.get('expert_approval_at') and now()-S['expert_approval_at']<timedelta(minutes=5) and S.get('expert_release_states')==w.period_state(S['expert_calendars'],period))
-        reasons=w.release_reasons(states=w.period_state(S['expert_calendars'],period),reports=reports,current=current,result=result,approved=approved,checks=checked and bool(actor.strip()),closed=closed(period[1]),fresh=fresh,complete_csv=True,with_warnings=True)
+        reasons=w.release_reasons(states=w.period_state(S['expert_calendars'],period),reports=reports,current=current,result=result,approved=approved,checks=checked and tips_ok and bool(actor.strip()),closed=closed(period[1]),fresh=fresh,complete_csv=True,with_warnings=True)
         if not reasons:
             st.download_button('Descargar ambos CSV completos de Gusto',delivery.delivery_zip(result,period),f'Nomina_Gusto_{period[0]}_{period[1]}.zip',mime='application/zip',type='primary',width='stretch')
             st.warning('Importa una sola vez, antes de los ajustes de Tany. No reimportes sobre un borrador modificado sin revisar los importes: podrías sobrescribir cambios o duplicar pagos.')
