@@ -45,18 +45,13 @@ class WorkflowV9Tests(TestCase):
         self.assertEqual(summary['flagged'],5)
         self.assertEqual(dash.issue_counts(summary)['other'],1)
 
-    def test_three_work_tabs_and_upload_retained(self):
-        tree=ast.parse((ROOT/'app_legacy.py').read_text())
-        assigned=next(n for n in tree.body if isinstance(n,ast.Assign) and isinstance(n.targets[0],ast.Tuple) and [getattr(e,'id','') for e in n.targets[0].elts]==['review_tab','tips_tab','result_tab'])
-        self.assertEqual(len(assigned.value.args[0].elts),3)
-        def body(name):
-            return next(n for n in tree.body if isinstance(n,ast.With) and isinstance(n.items[0].context_expr,ast.Name) and n.items[0].context_expr.id==name)
-        def calls(node,method):
-            return [n for n in ast.walk(node) if isinstance(n,ast.Call) and getattr(n.func,'attr','')==method]
-        self.assertTrue(calls(body('review_tab'),'panel'))
-        self.assertTrue(calls(body('tips_tab'),'file_uploader'))
-        self.assertTrue(calls(body('result_tab'),'download_button'))
-        self.assertFalse(calls(body('review_tab'),'file_uploader'))
+    def test_navigation_and_upload_retained(self):
+        import payroll_workspace as w
+        self.assertTrue({'Incidencias','Propinas','Revisar y exportar'}.issubset(w.NAVIGATION))
+        source=(ROOT/'app.py').read_text()
+        self.assertIn("if page=='Propinas':",source)
+        self.assertIn('st.file_uploader(',source)
+        self.assertIn('expert_tip_inputs',source)
 
     def test_analysis_is_not_a_hidden_technical_action(self):
         source=(ROOT/'gusto_mapping_ui.py').read_text()
@@ -64,7 +59,7 @@ class WorkflowV9Tests(TestCase):
         self.assertNotIn('Bandeja prioritaria',source)
 
     def test_existing_export_guard_remains(self):
-        source=(ROOT/'app_legacy.py').read_text()
-        self.assertIn('if not bloqueado and filas_por_empresa:',source)
-        self.assertIn('if resultado and con_problema:',source)
-        self.assertIn('gusto_audit_v7.final_blockers(resultado, managed_mapping)',source)
+        source=(ROOT/'app.py').read_text()
+        self.assertIn('w.final_reasons(result,complete_csv=True)',source)
+        self.assertIn('w.release_reasons(',source)
+        self.assertIn('if not reasons:',source)

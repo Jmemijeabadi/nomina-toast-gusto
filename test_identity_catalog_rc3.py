@@ -80,8 +80,8 @@ class IdentityCatalog(unittest.TestCase):
         d=with_rosters([{**E,'jobs':[]}],state=saved());c=gd.capture_catalog(d,{})
         r=gd.public_catalog(c,BONITA,gd.Aliases(b'x'*32))['links'][0]
         self.assertTrue(r['identity_confirmed']);self.assertFalse(r['payment_destination_verified']);self.assertIsNone(r['effective_code']);self.assertNotEqual(r['identity_gusto_id'],EMP)
-    def test_main_entry_uses_complete_csv_and_compatibility_redirect(self):
-        root=Path(__file__).parent; main=(root/'app.py').read_text();alias=(root/'app_expert.py').read_text()
-        self.assertIn('def person_panel(',main);self.assertIn('complete_csv=True',main);self.assertIn('guided.job_options(d,linked)',main);self.assertIn("with_name('app.py')",alias)
+    def test_main_entry_uses_complete_csv(self):
+        root=Path(__file__).parent; main=(root/'app.py').read_text()
+        self.assertIn('def person_panel(',main);self.assertIn('complete_csv=True',main);self.assertIn('guided.job_options(d,linked)',main)
 
 if __name__=='__main__': unittest.main()

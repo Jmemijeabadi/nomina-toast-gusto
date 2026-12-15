@@ -1,10 +1,10 @@
-> **Entrada vigente:** `app.py` (RC3 identidad y puestos). `app_expert.py` sólo redirige a `app.py` por compatibilidad temporal. `app_legacy.py` conserva la interfaz anterior para pruebas, no desplegarla. Las instrucciones antiguas quedan subordinadas al modo CSV completo.
+> **Entrada única vigente:** `app.py` (RC3 identidad y puestos). Las instrucciones antiguas quedan subordinadas al modo CSV completo.
 
 # Nómina Toast–Gusto | Piloto de entrega
 
 ## Alcance congelado
 
-Se mantiene Streamlit, con el menú lateral existente y el flujo Resumen → Incidencias → Propinas → Revisar y exportar. No se desarrolla otro frontend, MCP ni se cambia el motor de nómina. `app.py` es la entrada del piloto; `app_legacy.py` permanece como respaldo. No se habilitan escrituras en Gusto producción.
+Se mantiene Streamlit, con el menú lateral existente y el flujo Resumen → Incidencias → Propinas → Revisar y exportar. No se desarrolla otro frontend, MCP ni se cambia el motor de nómina. `app.py` es la entrada del piloto; No se habilitan escrituras en Gusto producción.
 
 ## Instalación
 
@@ -72,7 +72,7 @@ La consulta usa el `payroll_show()` existente, con el mismo vault de Neon y el m
 
 ## RC3 — alcance definitivo: dos CSV completos
 
-Esta sección reemplaza las instrucciones de captura manual de Plaza Bonita de las entregas anteriores. El punto de entrada soportado para esta entrega es `app.py`. No usar el `app_legacy.py` legacy para este flujo.
+Esta sección reemplaza las instrucciones de captura manual de Plaza Bonita de las entregas anteriores. El punto de entrada soportado para esta entrega es `app.py`.
 
 - La vista previa y la verificación final llaman al motor con `complete_csv=True`. Ambas empresas incluyen los importes de Toast asignados en `paycheck_tips`, `cash_tips` y `custom_earning_distributed_service_charges`, sin mezclarlos. No se emite una guía de captura manual de propinas. Se conserva el modo legacy únicamente para compatibilidad con otros consumidores y pruebas.
 - Se mantienen los encabezados, orden, IDs y títulos de las plantillas de Gusto. No cambia la lógica de turnos, tarifas, primas, identidades, destinos, conexión ni almacenamiento. `missed_break_hours` permanece en horas; no duplicar el pago en `custom_earning_meal_break_violation`.
@@ -102,5 +102,9 @@ La entrega local no certifica aceptación real de Smart Import: las pruebas son 
 - El vínculo de identidad guarda el UUID de Gusto en la misma decisión `employee` y las mismas tablas de Neon; no requiere migración SQL. Puede confirmarse un registro activo, inactivo o incompleto de la misma LLC. Un vínculo confirmado no autoriza por sí solo un pago: el motor sólo usa el código y los puestos de la plantilla verificada, y conserva retenciones ante catálogos incompletos, colisiones o conflictos entre LLCs.
 - En Incidencias y Directorio se muestran puestos trabajados en Toast, horas y tarifas de los turnos; se muestran también puestos asignados sin actividad si Toast los devuelve. En Gusto se muestran los puestos, título faltante, tarifa, unidad, estado y código. La lista de puestos de destino está limitada a los renglones válidos del empleado; una selección explícita guarda la equivalencia individual UUID a UUID. Si un perfil no produce renglones válidos, corrígelo en Gusto. No se modifica el catálogo remoto ni se cambia una tarifa automáticamente.
 - Para aceptar: consultar/analizar, elegir a Kassandra (o un registro con título vacío), confirmar identidad, observar que deja de ser una incidencia de identidad pero queda como catálogo laboral pendiente. Verificar que al corregir el perfil en Gusto y volver a analizar se conserva el vínculo. Probar la lista de puestos en otro empleado válido, confirmar sólo un puesto autorizado y revisar que la equivalencia afecte el renglón correcto. Los bloqueos de CSV permanecen. El guardado en lote conserva la restricción a destinos completos; usar la tarjeta individual para identidades incompletas.
-- `app.py` contiene la aplicación principal; `app_expert.py` redirige a ella por compatibilidad; `app_legacy.py` es exclusivamente la antigua interfaz y sus pruebas. Los tests históricos que antes inspeccionaban `app.py` ahora inspeccionan `app_legacy.py`. No ejecutar ambos despliegues contra el mismo OAuth simultáneamente.
+- `app.py` es la única aplicación. No ejecutar dos despliegues contra el mismo OAuth simultáneamente.
 - Se verificaron pruebas offline y compilación; no se verificó UI con Streamlit real, ni escrituras en Neon, ni importación en Gusto. Mantener aplicación privada y secretos actuales.
+
+## Consolidación de entrada única
+
+Ejecutar `streamlit run app.py`. En una actualización de un repositorio existente, eliminar los antiguos archivos de entrada `app_expert.py` y `app_legacy.py` del repositorio (extraer un ZIP no elimina archivos anteriores). Cambiar el Main file path del despliegue a `app.py`. Mantener los secretos y la configuración vigente. Las pruebas exclusivas de la interfaz retirada se retiraron y las comprobaciones aplicables se trasladaron a la interfaz actual; los tests de cálculo y exportación siguen vigentes.

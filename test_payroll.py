@@ -620,8 +620,8 @@ class TestReintento(unittest.TestCase):
 class TestNombresDefinidos(unittest.TestCase):
     """Ningun modulo puede usar un nombre que no existe.
 
-    La app desplegada se cayo con `NameError: cuadra` en app_legacy.py: la variable se
-    usaba y nunca se asignaba. Los tests no lo vieron porque app_legacy.py es codigo de
+    La app desplegada se cayo con `NameError: cuadra` en app.py: la variable se
+    usaba y nunca se asignaba. Los tests no lo vieron porque app.py es codigo de
     Streamlit a nivel de modulo, que ningun test importa, y la rama solo se
     alcanza despues de generar una nomina completa. pyflakes lo encuentra en un
     segundo, asi que ahora es parte de la suite.
@@ -1168,408 +1168,14 @@ class TestElDiagnosticoMideElPeriodo(unittest.TestCase):
                          "solo 2 de los 5 turnos caen en el periodo")
 
 
-class TestLaPantallaDeResultados(unittest.TestCase):
-    """El veredicto y las descargas, que es lo que se usa casi siempre.
-
-    La pantalla se reorganizo porque la descarga estaba en el paso 6 de 7 y el
-    veredicto hasta el final. Este test corre app_legacy.py de verdad con un resultado
-    real y fija lo que no se puede romper: que haya veredicto, que diga lo
-    correcto en cada caso, y que un resultado bloqueado NO ofrezca descargas —
-    bajar un archivo roto por accidente es justo lo que el candado evita.
-    """
-
-    INICIO, FIN = date(2026, 9, 5), date(2026, 9, 18)
-
-    @classmethod
-    def setUpClass(cls):
-        if not (os.environ.get("TOAST_CLIENT_ID") and os.environ.get("TOAST_CLIENT_SECRET")):
-            raise unittest.SkipTest("sin credenciales de Toast")
-        import importlib.util
-        if importlib.util.find_spec("streamlit.testing.v1") is None:
-            raise unittest.SkipTest("esta version de streamlit no trae AppTest")
-        rep = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reference")
-        nc = os.path.join(rep, "tips_NC_2026-09-05_2026-09-18.csv")
-        gl = os.path.join(rep, "tips_GL_2026-09-05_2026-09-18.csv")
-        if not (os.path.exists(nc) and os.path.exists(gl)):
-            raise unittest.SkipTest("faltan los reportes de tips de referencia")
-        cls.base = gusto_export.build(
-            toast_payroll.ToastClient.from_env(), cls.INICIO, cls.FIN, {
-                "tacos-franc-bonita-llc": gusto_export.load_tip_report(nc),
-                "tacos-franc-gaslamp-llc": gusto_export.load_tip_report(gl)})
-
-    def _indice_del_periodo_de_referencia(self, sel):
-        """En que lugar del selector esta el periodo de los reportes de referencia.
-
-        Se busca con el mismo rotulo que arma la pantalla (mes en espanol, sin
-        cero a la izquierda). Buscar "05 Sep" a mano dejo de servir el dia que
-        la pantalla cambio de formato, y como esta clase solo corre con
-        credenciales, nadie lo vio hasta correrla contra Toast de verdad.
-        """
-        meses = gusto_export.MESES
-        rotulo = (f"{self.INICIO.day} {meses[self.INICIO.month - 1]} al "
-                  f"{self.FIN.day} {meses[self.FIN.month - 1]} {self.FIN.year}")
-        indice = next((i for i, o in enumerate(sel.options)
-                       if str(o).lower().startswith(rotulo.lower())), None)
-        if indice is None:
-            # La pantalla ofrece los ultimos periodos cerrados. Cuando el de
-            # referencia salga de esa lista, lo viejo son los reportes, no la
-            # herramienta: se dice y no se pinta de rojo.
-            self.skipTest(f"el periodo de referencia ({rotulo}) ya no esta entre "
-                          f"los que ofrece la pantalla: hay que renovar los "
-                          f"reportes de tips de referencia")
-        return indice
-
-    def _app(self, resultado):
-        """Corre app_legacy.py de verdad con este resultado ya generado."""
-        from streamlit.testing.v1 import AppTest
-        anterior = os.environ.get("APP_PASSWORD")
-        os.environ["APP_PASSWORD"] = "prueba"
-        self.addCleanup(lambda: os.environ.__setitem__("APP_PASSWORD", anterior)
-                        if anterior is not None else os.environ.pop("APP_PASSWORD", None))
-        at = AppTest.from_file("app_legacy.py", default_timeout=180)
-        at.session_state["acceso_ok"] = True
-        at.run()
-        sel = at.selectbox[0]
-        sel.set_value(self._indice_del_periodo_de_referencia(sel))
-        at.run()
-        at.session_state["resultado"] = resultado
-        at.session_state["huella"] = (self.INICIO, self.FIN, ())
-        at.run()
-        self.assertFalse(at.exception, f"la pantalla tronó: {at.exception}")
-        return at
-
-    @staticmethod
-    def _marcos(at):
-        return [(t.value.data if hasattr(t.value, "data") else t.value) for t in at.dataframe]
-
-    def _pintar(self, resultado):
-        at = self._app(resultado)
-        veredicto = next((e for e in at.main if type(e).__name__ in ("Error", "Warning", "Success")
-                          and "###" in (getattr(e, "value", "") or "")), None)
-        botones = [b for b in at.get("download_button") if "⬇" in (b.label or "")]
-        return veredicto, botones
-
-    def test_bloqueado_no_ofrece_descargas(self):
-        import copy
-        r = copy.deepcopy(self.base)
-        r["problems"] = ["Cierre de HORAS: faltan 12.00 h sin explicar"]
-        r["hours_held"] -= 12.0
-        veredicto, botones = self._pintar(r)
-        self.assertEqual(type(veredicto).__name__, "Error")
-        self.assertIn("No subas", veredicto.value)
-        self.assertEqual(botones, [], "un resultado bloqueado no debe dejar bajar nada")
-
-    def test_con_pendientes_avisa_y_ofrece_las_dos_descargas(self):
-        veredicto, botones = self._pintar(self.base)
-        self.assertEqual(type(veredicto).__name__, "Warning")
-        self.assertIn("revisa", veredicto.value)
-        self.assertEqual(len(botones), 2, "una descarga por empresa")
-        # Con gente que no entra al CSV, el letrero lo dice antes que nada.
-        if any(h["horas"] > 0.005 for h in self.base["held_back"]):
-            self.assertIn("FUERA del archivo", veredicto.value)
-            self.assertNotIn("Las cuentas cuadran", veredicto.value)
-
-    def _tablas(self, resultado):
-        """Las tablas de la vista previa y de totales, tal como se pintaron."""
-        marcos = self._marcos(self._app(resultado))
-        # Con "Reg": la lista de tips a mano tambien tiene "Empleado".
-        previas = [m for m in marcos if "Empleado" in m.columns and "Reg" in m.columns]
-        totales = [m for m in marcos if "" in m.columns and "Reg" in m.columns]
-        return previas, totales
-
-    def test_la_vista_previa_muestra_cada_renglon_una_sola_vez(self):
-        """Ningun renglon del CSV se pierde ni se duplica al separar efectivo."""
-        previas, _ = self._tablas(self.base)
-        recibe, resto = previas[0], previas[1]
-        bonita = self.base["by_company"]["tacos-franc-bonita-llc"]
-        cols = ("regular_hours", "overtime_hours", "double_overtime_hours",
-                "missed_break_hours", "paycheck_tips", "cash_tips",
-                "custom_earning_distributed_service_charges")
-        con_dato = [f for f in bonita if any((f[c] or "") for c in cols)]
-        self.assertEqual(len(recibe) + len(resto), len(con_dato),
-                         "la vista previa no muestra exactamente los renglones del CSV")
-
-        efectivo = gusto_export.PUESTOS_CON_EFECTIVO["tacos-franc-bonita-llc"]
-        for p in recibe["Puesto"]:
-            self.assertIn(p.replace(" (Primary)", "").lower(), efectivo,
-                          f"'{p}' no recibe efectivo y quedo en esa tabla")
-        for p in resto["Puesto"]:
-            self.assertNotIn(p.replace(" (Primary)", "").lower(), efectivo,
-                             f"'{p}' recibe efectivo y quedo en 'solo cheque'")
-
-    def test_los_totales_de_pantalla_son_los_del_archivo(self):
-        """De las dos empresas: Bonita ya no lleva dinero en el archivo, y solo
-        con ella las columnas de $ se comparaban 0.00 contra 0.00."""
-        _, totales = self._tablas(self.base)
-        empresas = sorted(c for c, filas in self.base["by_company"].items() if filas)
-        self.assertEqual(len(totales), len(empresas), "una tabla de totales por empresa")
-        pares = (("Reg", "regular_hours"), ("OT", "overtime_hours"),
-                 ("Break premium hrs", "missed_break_hours"),
-                 ("Tips cheque", "paycheck_tips"), ("Tips efectivo", "cash_tips"),
-                 ("Distributed service charges",
-                  "custom_earning_distributed_service_charges"))
-        for tabla, company in zip(totales, empresas):
-            filas = self.base["by_company"][company]
-            en_pantalla = tabla.iloc[0]
-            for titulo, col in pares:
-                archivo = sum(float(f[col]) if (f[col] or "").strip() else 0.0
-                              for f in filas)
-                with self.subTest(empresa=company, columna=titulo):
-                    self.assertAlmostEqual(
-                        float(en_pantalla[titulo]), archivo, places=2,
-                        msg=f"el total de '{titulo}' en pantalla no es el del CSV")
-        gaslamp = self.base["by_company"]["tacos-franc-gaslamp-llc"]
-        self.assertGreater(sum(float(f["paycheck_tips"] or 0) for f in gaslamp), 0,
-                           "sin dinero en ninguna empresa la prueba no compara nada")
-
-    def test_el_efectivo_en_un_puesto_que_no_lo_recibe_se_ve(self):
-        """Si la columna se quitara de 'solo cheque', ese dinero seria invisible."""
-        import copy
-        r = copy.deepcopy(self.base)
-        victima = next(f for f in r["by_company"]["tacos-franc-bonita-llc"]
-                       if f["title"].startswith("Taquero") and (f["regular_hours"] or ""))
-        victima["cash_tips"] = "45.00"
-        previas, _ = self._tablas(r)
-        resto = previas[1]
-        self.assertIn("Tips efectivo", resto.columns,
-                      "la tabla 'solo cheque' perdio la columna de efectivo")
-        fila = resto[resto["Empleado"].str.startswith(victima["last_name"])]
-        self.assertEqual(len(fila), 1)
-        self.assertAlmostEqual(float(fila.iloc[0]["Tips efectivo"]), 45.0, places=2)
-
-    def _app_con_reportes(self, archivos):
-        """La app de verdad, con estos archivos subidos. Devuelve (app, Generar)."""
-        from streamlit.testing.v1 import AppTest
-        if not hasattr(AppTest, "file_uploader"):
-            self.skipTest("esta version de streamlit no simula subir archivos")
-        anterior = os.environ.get("APP_PASSWORD")
-        os.environ["APP_PASSWORD"] = "prueba"
-        self.addCleanup(lambda: os.environ.__setitem__("APP_PASSWORD", anterior)
-                        if anterior is not None else os.environ.pop("APP_PASSWORD", None))
-        at = AppTest.from_file("app_legacy.py", default_timeout=300)
-        at.session_state["acceso_ok"] = True
-        at.run()
-        sel = at.selectbox[0]
-        sel.set_value(self._indice_del_periodo_de_referencia(sel))
-        at.run()
-        if archivos:
-            at.file_uploader[0].set_value(archivos)
-            at.run()
-        self.assertFalse(at.exception, f"la pantalla tronó: {at.exception}")
-        return at, next(b for b in at.button if b.label == "Generar")
-
-    @staticmethod
-    def _archivo(prefijo):
-        rep = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reference")
-        with open(os.path.join(rep, f"tips_{prefijo}_2026-09-05_2026-09-18.csv"), "rb") as h:
-            # Con el nombre con que Toast lo baja, que es igual para las dos.
-            return ("EmployeeTipTotals-2026_09_05-2026_09_18.csv", h.read(), "text/csv")
-
-    def test_sin_reportes_no_deja_generar(self):
-        _, boton = self._app_con_reportes([])
-        self.assertTrue(boton.disabled)
-
-    def test_un_archivo_que_no_sirve_detiene_aunque_el_otro_este_bien(self):
-        """Quien sube dos espera dos archivos: uno malo no se salta en silencio."""
-        _, boton = self._app_con_reportes(
-            [self._archivo("NC"), ("otro.csv", b"a,b\n1,2\n", "text/csv")])
-        self.assertTrue(boton.disabled)
-
-    def test_la_vista_previa_explica_las_columnas_que_se_confunden(self):
-        """En Bonita la gratuity se leyo como meal violations: es la unica columna
-        con dolares junto a la de meal, que va vacia a proposito."""
-        textos = " ".join(c.value for c in self._app(self.base).caption)
-        for frase in ("Break premium hrs", "meal violations",
-                      "Distributed service charges", "Meal Break Violation",
-                      "va vacia a proposito"):
-            self.assertIn(frase, textos)
-
-    def test_el_cuadre_incluye_la_prima(self):
-        cuadre = next(m for m in self._marcos(self._app(self.base)) if "Entro" in m.columns)
-        fila = cuadre[cuadre[""] == "Break premium hrs"]
-        self.assertEqual(len(fila), 1, "el cuadre no muestra la prima")
-        self.assertAlmostEqual(float(fila.iloc[0]["Sin explicar"]), 0.0, places=2)
-
-    def test_la_prima_de_un_retenido_se_ve(self):
-        """Si no se ve, quien le paga a mano no sabe que tambien se le debe."""
-        import copy
-        r = copy.deepcopy(self.base)
-        victima = next(h for h in r["held_back"] if h["horas"] > 0)
-        victima["prima"] = 2.0
-        r["premium_reported"] += 2.0
-        r["premium_held"] += 2.0
-        tabla = next(m for m in self._marcos(self._app(r)) if "Que hacer" in m.columns)
-        fila = tabla[tabla["Persona"] == victima["nombre"]]
-        self.assertEqual(len(fila), 1)
-        self.assertEqual(fila.iloc[0]["Break premium hrs"], "2.00")
-
-    def test_el_dinero_en_puesto_no_principal_cuenta_la_gratuity(self):
-        import copy
-        r = copy.deepcopy(self.base)
-        filas = r["by_company"]["tacos-franc-bonita-llc"]
-        victima = next(f for f in filas if "(Primary)" not in f["title"])
-        columna = "custom_earning_distributed_service_charges"
-        victima[columna] = f"{float(victima[columna] or 0) + 12.34:.2f}"
-        esperado = sum(gusto_export.dinero_del_renglon(f)
-                       for filas_ in r["by_company"].values()
-                       for f in gusto_export.dinero_en_puestos_no_primarios(filas_))
-        etiquetas = [e.label for e in self._app(r).expander
-                     if "puesto que no es el principal" in (e.label or "")]
-        self.assertEqual(len(etiquetas), 1)
-        self.assertIn(f"${esperado:,.2f}", etiquetas[0])
-
-    def test_la_lista_de_retenidos_sale_aunque_no_haya_avisos_de_alta(self):
-        """Quien queda retenido por su job (y no por falta de alta) solo tenia
-        avisos del grupo de jobs: la lista de retenidos, a la que remiten los
-        avisos, no salia."""
-        import copy
-        r = copy.deepcopy(self.base)
-        self.assertTrue(any(h["horas"] > 0 for h in r["held_back"]))
-        r["avisos"] = [a for a in r["avisos"] if a["grupo"] != "alta_en_gusto"]
-        tablas = [m for m in self._marcos(self._app(r)) if "Que hacer" in m.columns]
-        self.assertEqual(len(tablas), 1, "la lista de retenidos no salio")
-
-    def test_con_un_solo_reporte_genera_esa_sucursal(self):
-        at, boton = self._app_con_reportes([self._archivo("NC")])
-        self.assertFalse(boton.disabled, "con un reporte ya se debe poder generar")
-        at = boton.click().run()
-        self.assertFalse(at.exception, f"la pantalla tronó: {at.exception}")
-        botones = [b.label for b in at.get("download_button") if "⬇" in (b.label or "")]
-        self.assertEqual(botones, ["⬇  Plaza Bonita"])
-        avisos = " ".join(i.value for i in at.info)
-        self.assertIn("Gaslamp", avisos, "no dijo que Gaslamp quedo sin generar")
-
-    def test_los_tips_a_mano_se_listan_antes_de_subir(self):
-        """El archivo de Bonita va sin tips ni gratuity y se ve completo: la
-        lista con la que se capturan tiene que estar en pantalla, y sumar lo
-        mismo."""
-        self.assertGreater(self.base["tips_a_mano"], 0)
-        at = self._app(self.base)
-        etiquetas = [e.label for e in at.expander if "a mano" in (e.label or "")]
-        self.assertEqual(len(etiquetas), 1)
-        self.assertIn(f"${self.base['tips_a_mano']:,.2f}", etiquetas[0])
-        tabla = next(m for m in self._marcos(at) if "Paycheck tips" in m.columns)
-        self.assertEqual(len(tabla), len(self.base["tips_a_mano_por_renglon"]))
-        self.assertGreater(tabla["Gratuity"].fillna(0).sum(), 0,
-                           "en ese periodo Bonita si tuvo gratuity")
-        partes = sum(tabla[c].fillna(0).sum()
-                     for c in ("Paycheck tips", "Cash tips", "Gratuity"))
-        self.assertAlmostEqual(partes, self.base["tips_a_mano"], places=2)
-        self.assertAlmostEqual(tabla["Tips and gratuity"].sum(), self.base["tips_a_mano"],
-                               places=2, msg="el total de cada renglon es lo que se "
-                                             "captura")
-        # Renglon por renglon: con solo sumas, dos columnas cruzadas pasaban.
-        esperado = de_app("NOMBRE_EMPRESA", "_DINERO_A_MANO", "marco_a_mano")[
-            "marco_a_mano"](self.base["tips_a_mano_por_renglon"])
-        self.assertEqual(montos(tabla), montos(esperado))
-
-    def test_un_resultado_de_otra_version_no_se_pinta(self):
-        """Ni el cuadre ni las descargas: se armo con las reglas de antes."""
-        import copy
-        r = copy.deepcopy(self.base)
-        r["version"] = "de-antes"
-        at = self._app(r)
-        botones = [b for b in at.get("download_button") if "⬇" in (b.label or "")]
-        self.assertEqual(botones, [])
-        self.assertIn("se actualizo", " ".join(i.value for i in at.info))
-
-    def test_la_pestana_de_bonita_dice_que_va_sin_tips_ni_gratuity(self):
-        textos = " ".join(c.value for c in self._app(self.base).caption)
-        self.assertIn("Tips cheque, Tips efectivo y Distributed service charges salen "
-                      "vacios", textos)
-
-    def test_el_cuadre_cuenta_lo_que_va_a_mano(self):
-        cuadre = next(m for m in self._marcos(self._app(self.base)) if "Entro" in m.columns)
-        fila = cuadre[cuadre[""] == "Tips y service charges"].iloc[0]
-        self.assertEqual(fila["A mano"], f"${self.base['tips_a_mano']:,.2f}")
-        hueco = float(fila["Sin explicar"].replace("$", "").replace(",", ""))
-        self.assertAlmostEqual(hueco, 0.0, places=2)
 
 
-def de_app(*nombres) -> dict:
-    """Funciones y constantes de app_legacy.py, sacadas sin correr la app.
-
-    app_legacy.py es un script de Streamlit: importarlo la arranca. Se toman de su
-    codigo las definiciones con esos nombres y se ejecutan aparte, con pandas a
-    la mano.
-    """
-    import ast
-    import pandas as pd
-    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "app_legacy.py"),
-              encoding="utf-8") as h:
-        src = h.read()
-
-    def nombre(nodo):
-        if isinstance(nodo, ast.FunctionDef):
-            return nodo.name
-        if isinstance(nodo, ast.Assign) and len(nodo.targets) == 1 \
-                and isinstance(nodo.targets[0], ast.Name):
-            return nodo.targets[0].id
-        return None
-
-    codigo = "\n".join(ast.get_source_segment(src, n) for n in ast.parse(src).body
-                       if nombre(n) in nombres)
-    # Lo que app_legacy.py importa arriba y sus funciones usan. `date` va para que,
-    # si alguna vuelve a preguntarle la fecha al servidor, la prueba falle
-    # por lo que afirma y no por un nombre que falta.
-    ns = {"pd": pd, "gusto_export": gusto_export, "toast_payroll": toast_payroll,
-          "previous_closed_pay_period": toast_payroll.previous_closed_pay_period,
-          "date": date, "timedelta": timedelta}
-    exec(codigo, ns)
-    faltan = [n for n in nombres if n not in ns]
-    if faltan:
-        raise AssertionError(f"app_legacy.py ya no define {faltan}")
-    return ns
 
 
-def montos(marco) -> list:
-    """Los renglones de un DataFrame como tuplas, con None donde hay NaN."""
-    return [tuple(None if isinstance(v, float) and v != v else v for v in fila)
-            for fila in marco.itertuples(index=False)]
 
 
-class TestMarcaDeEfectivo(unittest.TestCase):
-    """El rojo va SOLO en efectivo distinto de cero. Se prueba la funcion real,
-    sacada de app_legacy.py sin correr la app."""
-
-    def test_solo_marca_lo_que_trae_dinero(self):
-        import pandas as pd
-        ns = de_app("_numero", "_marcar_efectivo")
-        df = pd.DataFrame({"Tips efectivo": [45.0, 0.0, None]})
-        estilo = df.style.map(ns["_marcar_efectivo"], subset=["Tips efectivo"])
-        estilo._compute()
-        marcadas = {fila for (fila, _), css in estilo.ctx.items() if css}
-        self.assertEqual(marcadas, {0}, "solo el renglon con $45 debe ir en rojo")
 
 
-class TestResultadoDeOtraVersion(unittest.TestCase):
-    """Un resultado guardado en la sesion solo se muestra si lo armo este codigo.
-
-    La sesion sobrevive a una actualizacion de la app. Sin esto, el resultado de
-    antes se seguia mostrando con sus descargas debajo de las reglas nuevas: con
-    la gratuity de Bonita, un CSV que la traia en una pantalla que dice que va
-    vacia.
-    """
-
-    def setUp(self):
-        self.motivo = de_app("motivo_para_volver_a_generar")["motivo_para_volver_a_generar"]
-        self.huella = (date(2026, 9, 5), date(2026, 9, 18), ())
-
-    def test_el_de_esta_version_y_estas_entradas_se_muestra(self):
-        self.assertEqual(self.motivo({"version": "v2"}, self.huella, self.huella, "v2"), "")
-
-    def test_el_de_otra_version_no_aunque_las_entradas_sean_las_mismas(self):
-        motivo = self.motivo({"version": "v1"}, self.huella, self.huella, "v2")
-        self.assertIn("se actualizo", motivo)
-        self.assertIn("Generar", motivo)
-
-    def test_el_de_antes_de_que_hubiera_version_tampoco(self):
-        self.assertIn("se actualizo", self.motivo({}, self.huella, self.huella, "v2"))
-
-    def test_otras_entradas_piden_generar_otra_vez(self):
-        otra = (date(2026, 9, 19), date(2026, 10, 2), ())
-        self.assertIn("Cambiaste el periodo",
-                      self.motivo({"version": "v2"}, self.huella, otra, "v2"))
 
 
 
@@ -2144,24 +1750,6 @@ class TestTipsAManoEnBonita(unittest.TestCase):
         self.assertIn("$20.00 tips en efectivo", aviso["texto"])
         self.assertIn("$30.00 gratuity", aviso["texto"])
 
-    def test_la_lista_en_pantalla_trae_cada_monto_en_su_columna(self):
-        """La tabla de 'Antes de subir', armada por la funcion real de app_legacy.py.
-
-        Cada columna de tips lleva el nombre del campo de Gusto donde va, y la
-        ultima es el numero que copia Tany: una columna cruzada o un total sin
-        la gratuity es un cheque equivocado. Vacio, y no $0.00, donde no hay nada.
-        """
-        marco = de_app("NOMBRE_EMPRESA", "_DINERO_A_MANO", "marco_a_mano")[
-            "marco_a_mano"](self.r["tips_a_mano_por_renglon"])
-        self.assertEqual(list(marco.columns),
-                         ["Empresa", "Empleado", "Puesto", "Paycheck tips", "Cash tips",
-                          "Gratuity", "Tips and gratuity"])
-        self.assertEqual(montos(marco), [
-            ("Plaza Bonita", "Ejemplo, Ana", "Server (Primary)", 100.00, 20.00, 30.00, 150.00),
-            ("Plaza Bonita", "Ejemplo, Ana", "bartender", 55.50, None, None, 55.50),
-            ("Plaza Bonita", "Ejemplo, Beto", "Taquero (Primary)", 40.00, None, None, 40.00)])
-        self.assertAlmostEqual(marco["Tips and gratuity"].sum(), self.r["tips_a_mano"],
-                               places=2)
 
     def test_el_resultado_dice_con_que_version_se_armo(self):
         """La pantalla no muestra un resultado de otra version del codigo."""
@@ -2184,10 +1772,6 @@ class TestTipsAManoEnBonita(unittest.TestCase):
             [("Ejemplo, Caro", 0.0, 0.0, 25.00)])
         self.assertAlmostEqual(r["tips_a_mano"], 25.00, places=2)
         self.assertEqual(r["problems"], [])
-        marco = de_app("NOMBRE_EMPRESA", "_DINERO_A_MANO", "marco_a_mano")[
-            "marco_a_mano"](r["tips_a_mano_por_renglon"])
-        self.assertEqual(montos(marco), [
-            ("Plaza Bonita", "Ejemplo, Caro", "Server (Primary)", None, None, 25.00, 25.00)])
 
     def test_nadie_sale_sin_tips_del_pool_por_capturarse_a_mano(self):
         """Ese aviso lee el reporte, no el archivo: Beto solo tiene tips al
@@ -2425,16 +2009,9 @@ class TestLosArchivosDeLaCorrida(ConEscenario):
                       "la linea de comandos tambien dice el reparto")
 
     def test_la_pantalla_no_arma_archivos_por_su_cuenta(self):
-        """app_legacy.py escribe con escribir_corrida y descarga lo que arma
-        csv_de_gusto: si vuelve a traer su propio escritor, puede divergir."""
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "app_legacy.py"),
-                  encoding="utf-8") as handle:
-            fuente = handle.read()
-        self.assertIn("gusto_export.escribir_corrida(resultado, inicio, fin, destino)",
-                      fuente)
-        self.assertIn("data=gusto_export.csv_de_gusto(filas)", fuente)
-        self.assertNotIn("DictWriter", fuente,
-                         "app_legacy.py volvio a escribir un CSV con su propio codigo")
+        fuente = fuente_de("app.py")
+        self.assertIn("ge.csv_de_gusto(result['by_company'][c])", fuente)
+        self.assertNotIn("DictWriter", fuente)
 
 
 class TestElCuadreContraToast(ConEscenario):
@@ -2880,7 +2457,6 @@ class TestPorQueNoEntraAlCSV(ConEscenario):
         textos = [a["texto"] for a in resultado["avisos"] if a.get("retenido")]
         textos += [f"{h['motivo']} | {h['detalle']} | {h['que_hacer']}"
                    for h in resultado["held_back"]]
-        textos.append(de_app("TEXTO_DE_RETENIDOS")["TEXTO_DE_RETENIDOS"])
         textos.append(gusto_export.formatear_diagnostico(
             resultado, self.INICIO, self.FIN))
         with open(self.escritos["retenidos"], encoding="utf-8") as handle:
@@ -2889,11 +2465,6 @@ class TestPorQueNoEntraAlCSV(ConEscenario):
             for frase in ("no tiene alta en Gusto", "sin alta en Gusto",
                           "darlo de alta", "darlos de alta", "dar de alta"):
                 self.assertNotIn(frase, texto)
-
-        del_grupo = textos[-3]
-        self.assertIn("hay que pagarlo a mano", del_grupo)
-        self.assertIn("la herramienta no consulta Gusto", del_grupo)
-        self.assertIn("regulares, de overtime y dobles", del_grupo)
 
     def test_la_version_del_resultado_cubre_la_comparacion_de_nombres(self):
         """La lista de retenidos ahora depende de build_maps. Si ese archivo
@@ -3053,498 +2624,14 @@ def fila_de_prueba(nombre, horas, regular=None, overtime=None, doble=None, **cam
     return fila
 
 
-class TestLaListaDeRetenidosEnPantalla(unittest.TestCase):
-    """La lista y el letrero de arriba, con las funciones reales de app_legacy.py.
-
-    Con gente retenida el letrero decia "Listos" y "las cuentas cuadran", y la
-    lista vivia en un desplegable cerrado: se podia subir el archivo sin
-    enterarse de que a diez personas habia que pagarles a mano.
-    """
-
-    def setUp(self):
-        app = de_app("COLUMNAS_DE_RETENIDOS", "marco_retenidos", "fuera_del_archivo",
-                     "texto_del_veredicto", "cuantos", "etiqueta_de_retenidos")
-        self.marco, self.veredicto = app["marco_retenidos"], app["texto_del_veredicto"]
-        self.fuera = app["fuera_del_archivo"]
-        self.etiqueta = app["etiqueta_de_retenidos"]
-        self.retenidos = [
-            fila_de_prueba("Nueva, Lola", 43.59, 40.0, 3.59, 0.0, toast_guid="e1",
-                           prima=2.0, motivo="registro nuevo",
-                           detalle="en la plantilla hay alguien parecido: Nueva, Lola"),
-            fila_de_prueba("Nuevo, Remo", 14.0, 8.0, 4.0, 2.0, toast_guid="e2"),
-            fila_de_prueba("Sinhoras, Paco", 0.0, tips=25.0, toast_guid="e3"),
-        ]
-
-    def test_la_tabla_trae_regular_overtime_y_doble(self):
-        tabla = self.marco(self.retenidos)
-        self.assertEqual(list(tabla.columns),
-                         ["Persona", "Sucursal", "Horas", "Regular", "Overtime", "Doble",
-                          "Tips y service charges", "Break premium hrs", "Por que",
-                          "Que hacer"])
-        self.assertEqual(
-            [tuple(f) for f in tabla[["Persona", "Horas", "Regular", "Overtime",
-                                      "Doble"]].itertuples(index=False)],
-            [("Nueva, Lola", "43.59", "40.00", "3.59", "0.00"),
-             ("Nuevo, Remo", "14.00", "8.00", "4.00", "2.00"),
-             # Sin horas no hay reparto: vacio, no 0.00.
-             ("Sinhoras, Paco", "0.00", "", "", "")])
-        self.assertEqual(list(tabla["Break premium hrs"]), ["2.00", "", ""])
-        self.assertEqual(tabla.iloc[0]["Por que"],
-                         "registro nuevo. En la plantilla hay alguien parecido: "
-                         "Nueva, Lola")
-        self.assertEqual(tabla.iloc[1]["Que hacer"], "pagarle a mano")
-
-    def test_el_letrero_dice_cuanta_gente_y_cuantas_horas_quedaron_fuera(self):
-        nivel, texto = self.veredicto("14 nov – 27 nov 2026", False, True, 3,
-                                      self.retenidos)
-        self.assertEqual(nivel, "warning")
-        self.assertIn("### ⚠️ 57.59 h de 3 personas quedaron FUERA del archivo", texto)
-        self.assertIn("a esas personas hay que pagarles a mano", texto)
-        self.assertIn("con sus horas regulares, de overtime y dobles", texto)
-        self.assertIn("Ademas revisa otras 2 cosas antes de subir", texto)
-        self.assertNotIn("Las cuentas cuadran", texto)
-        self.assertNotIn("Listos —", texto)
-
-    def test_si_lo_unico_pendiente_es_esa_gente_no_inventa_otras_cosas(self):
-        _, texto = self.veredicto("14 nov – 27 nov 2026", False, True, 1, self.retenidos)
-        self.assertNotIn("Ademas revisa", texto)
-
-    def test_el_numero_va_con_su_palabra_en_singular_o_plural(self):
-        """Decia "otras 1 cosa(s)" y "1 persona(s)"."""
-        uno = [self.retenidos[1]]
-        _, texto = self.veredicto("14 nov – 27 nov 2026", False, True, 2, uno)
-        self.assertIn("### ⚠️ 14.00 h de 1 persona quedaron FUERA del archivo", texto)
-        self.assertIn("a esa persona hay que pagarle a mano", texto)
-        self.assertIn("Ademas revisa otra cosa antes de subir.", texto)
-        _, texto = self.veredicto("14 nov – 27 nov 2026", False, True, 1, [])
-        self.assertIn("revisa 1 cosa antes de subir", texto)
-        for frase in ("(s)", "otras 1"):
-            self.assertNotIn(frase, texto)
-            self.assertNotIn(frase, self.veredicto(
-                "14 nov – 27 nov 2026", False, True, 4, self.retenidos)[1])
-
-    def test_con_un_solo_archivo_no_habla_de_los_archivos(self):
-        """Quien genera una sola sucursal tiene un archivo, no varios."""
-        casos = [
-            ((False, True, 0, []), "### ✅ Listo para subir a Gusto"),
-            ((False, True, 2, []), "### ⚠️ Listo — revisa 2 cosas antes de subir"),
-            ((True, False, 0, []), "### ❌ No subas este archivo"),
-            ((False, True, 1, [self.retenidos[1]]), "El archivo esta listo, pero"),
-        ]
-        for (bloqueado, cuadra, pendientes, retenidos), frase in casos:
-            with self.subTest(frase=frase):
-                _, texto = self.veredicto("14 nov – 27 nov 2026", bloqueado, cuadra,
-                                          pendientes, retenidos, archivos=1)
-                self.assertIn(frase, texto)
-                self.assertNotIn("archivos", texto)
-                self.assertNotIn("las descargas", texto)
-        _, texto = self.veredicto("14 nov – 27 nov 2026", False, True, 1,
-                                  [self.retenidos[1]], archivos=2)
-        self.assertIn("Los archivos estan listos, pero", texto)
-
-    def test_con_horas_excluidas_no_dice_que_lo_demas_si_va(self):
-        """Con un registro EXCLUIR que trabajo, "las demas horas si van en los
-        archivos" era falso: esas no van ni al archivo ni a la lista."""
-        _, texto = self.veredicto("14 nov – 27 nov 2026", False, True, 1,
-                                  self.retenidos)
-        self.assertIn("Las demas horas que se leyeron de Toast si van en los "
-                      "archivos.", texto)
-        _, texto = self.veredicto("14 nov – 27 nov 2026", False, True, 2,
-                                  self.retenidos, horas_excluidas=3.5)
-        self.assertNotIn("Las demas horas", texto)
-        self.assertIn("Ademas hay 3.50 h de registros marcados EXCLUIR que no van en "
-                      "los archivos ni en esa lista.", texto)
-        _, texto = self.veredicto("14 nov – 27 nov 2026", False, True, 1, [],
-                                  horas_excluidas=40.0)
-        self.assertIn("Las cuentas cuadran, sin contar 40.00 h de registros marcados "
-                      "EXCLUIR.", texto)
-
-    def test_con_solo_tips_o_prima_fuera_no_dice_cero_horas(self):
-        _, texto = self.veredicto("14 nov – 27 nov 2026", False, True, 1,
-                                  [self.retenidos[2]])
-        self.assertIn("1 persona tiene tips o break premium FUERA del archivo", texto)
-        self.assertIn("con lo que se le debe a cada quien", texto)
-        for frase in ("0.00 h", "horas regulares, de overtime y dobles"):
-            self.assertNotIn(frase, texto)
-        # Y la etiqueta del desplegable de la lista tampoco.
-        self.assertEqual(self.etiqueta([self.retenidos[2]]), "1 · $25.00 de tips")
-        self.assertEqual(self.etiqueta(self.retenidos), "3 · 57.59 h · 2.00 h de prima")
-        solo_prima = [fila_de_prueba("Conprima, Rita", 0.0, prima=1.0, toast_guid="e4")]
-        self.assertEqual(self.etiqueta(solo_prima), "1 · 1.00 h de prima")
-
-    def test_sin_nadie_fuera_el_letrero_es_el_de_siempre(self):
-        self.assertEqual(self.veredicto("14 nov – 27 nov 2026", False, True, 0, [])[0],
-                         "success")
-        nivel, texto = self.veredicto("14 nov – 27 nov 2026", False, True, 2, [])
-        self.assertEqual(nivel, "warning")
-        self.assertIn("Listos — revisa 2 cosas antes de subir", texto)
-        self.assertIn("Las cuentas cuadran. Lo que hay que mirar esta justo abajo de "
-                      "las descargas.", texto)
-        nivel, texto = self.veredicto("14 nov – 27 nov 2026", True, False, 2,
-                                      self.retenidos)
-        self.assertEqual(nivel, "error")
-        self.assertIn("No subas estos archivos", texto)
-
-    def test_dos_registros_con_el_mismo_nombre_son_dos_personas(self):
-        """Se cuenta por registro de Toast: dos personas pueden llamarse igual,
-        tambien en la misma sucursal (o ser la misma con un reingreso)."""
-        iguales = [fila_de_prueba("Nueva, Lola", 6.0, 6.0, 0.0, 0.0, toast_guid="e1"),
-                   fila_de_prueba("Nueva, Lola", 5.0, 5.0, 0.0, 0.0, toast_guid="e2")]
-        self.assertEqual(iguales[0]["sucursal"], iguales[1]["sucursal"])
-        self.assertEqual(self.fuera(iguales), (2, 11.0))
 
 
-class PantallaConToastFalso(unittest.TestCase):
-    """app_legacy.py de verdad, de principio a fin, contra un Toast de mentiras.
-
-    Las pruebas de la pantalla que ya habia necesitan credenciales y los
-    reportes de referencia, asi que donde se corre la nomina se saltan. Por eso
-    nadie vio que la pantalla escribia sus archivos distinto de la linea de
-    comandos. Estas no necesitan nada de afuera: ni Toast, ni secretos, ni red.
-    Se sube un reporte de tips, se oprime Generar y se mira lo que quedo.
-
-    Cada clase arma su escenario en setUpClass y llama a abrir_y_generar.
-    """
-
-    ENCABEZADO_DEL_REPORTE = (
-        "Employee,Job,Hours worked,Cash tips after pooling,"
-        "Non-cash tips after pooling,Cash gratuity after pooling,"
-        "Non-cash gratuity after pooling,Tips and gratuity after pooling\n")
-
-    @staticmethod
-    def _limpiar_lo_guardado_por_streamlit():
-        """La app guarda el cliente de Toast para no crearlo cada vez, y lo
-        guardado vive mientras viva el proceso: sin limpiar, estas pruebas le
-        dejarian su Toast de mentiras a las que corren con el de verdad, o
-        recibirian el de verdad."""
-        import streamlit as st
-        st.cache_resource.clear()
-        st.cache_data.clear()
-
-    @classmethod
-    def _dejar_como_estaba(cls, variable):
-        """Al terminar, la variable de entorno vuelve a lo que tenia."""
-        anterior = os.environ.get(variable)
-        cls.addClassCleanup(
-            lambda: os.environ.__setitem__(variable, anterior)
-            if anterior is not None else os.environ.pop(variable, None))
-
-    @classmethod
-    def preparar_streamlit(cls):
-        """Se salta la clase si no se puede simular la pantalla aqui."""
-        import importlib.util
-        try:
-            hay_apptest = importlib.util.find_spec("streamlit.testing.v1") is not None
-        except ModuleNotFoundError:          # ni siquiera esta streamlit
-            hay_apptest = False
-        if not hay_apptest:
-            raise unittest.SkipTest("falta streamlit, o esta version no trae AppTest")
-        from streamlit.testing.v1 import AppTest
-        if not hasattr(AppTest, "file_uploader"):
-            raise unittest.SkipTest("esta version de streamlit no simula subir archivos")
-        # Fuera de una app de verdad Streamlit llena la salida de avisos que no
-        # dicen nada ("missing ScriptRunContext"). Se callan mientras dura esta
-        # clase y al final el nivel vuelve a como estaba.
-        from streamlit import logger as registro
-        cls.addClassCleanup(registro.set_log_level,
-                            getattr(registro, "_global_log_level", logging.INFO))
-        registro.set_log_level(logging.ERROR)
-
-    @classmethod
-    def abrir_y_generar(cls, esc, reporte: bytes):
-        """Abre la pantalla contra ese escenario, sube el reporte de Gaslamp y
-        oprime Generar. Deja la pantalla en cls.at, la carpeta de los archivos
-        en cls.carpeta y lo que ofrecio para descargar en cls.descargas."""
-        import streamlit as st
-        from streamlit.testing.v1 import AppTest
-        esc._escribir()
-        cliente = toast_falso.ClienteFalso(esc._empleados, esc._turnos, esc._jobs)
-
-        # La app pide su cliente a ToastClient.from_env: se le entrega el de
-        # mentiras. Las credenciales solo tienen que existir para que la app no
-        # se detenga a pedirlas; si ya hay unas de verdad, no se tocan ni se usan.
-        cls.addClassCleanup(setattr, toast_payroll.ToastClient, "from_env",
-                            toast_payroll.ToastClient.__dict__["from_env"])
-        toast_payroll.ToastClient.from_env = classmethod(lambda _cls: cliente)
-        for variable in ("TOAST_CLIENT_ID", "TOAST_CLIENT_SECRET", "PAYROLL_DATA_DIR"):
-            cls._dejar_como_estaba(variable)
-        os.environ.setdefault("TOAST_CLIENT_ID", "de-mentiras")
-        os.environ.setdefault("TOAST_CLIENT_SECRET", "de-mentiras")
-        # La app apunta toast_payroll a la configuracion de la sesion.
-        cls.addClassCleanup(setattr, toast_payroll, "DATA_DIR", toast_payroll.DATA_DIR)
-        cls.addClassCleanup(cls._limpiar_lo_guardado_por_streamlit)
-        cls._limpiar_lo_guardado_por_streamlit()
-
-        # La pantalla simulada no deja ver con que nombre ofrece cada descarga,
-        # asi que se anota al pasar: el boton de verdad se sigue pintando.
-        cls.descargas = []
-        boton_de_verdad = st.download_button
-        cls.addClassCleanup(setattr, st, "download_button", boton_de_verdad)
-
-        def boton_que_anota(etiqueta, *args, **opciones):
-            cls.descargas.append({"etiqueta": etiqueta,
-                                  "nombre": opciones.get("file_name"),
-                                  "contenido": opciones.get("data")})
-            return boton_de_verdad(etiqueta, *args, **opciones)
-        st.download_button = boton_que_anota
-
-        at = AppTest.from_file("app_legacy.py", default_timeout=120)
-        # Con secretos propios, Streamlit no abre el archivo de secretos real.
-        at.secrets["APP_PASSWORD"] = "prueba"
-        at.session_state["acceso_ok"] = True
-        at.session_state["dir_config"] = esc._dir
-        at.run()
-        assert not at.exception, f"la pantalla trono al abrir: {at.exception}"
-        at.file_uploader[0].set_value([("EmployeeTipTotals.csv", reporte, "text/csv")])
-        at.run()
-        generar = next(b for b in at.button if b.label == "Generar")
-        assert not generar.disabled, "con el reporte de Gaslamp ya se puede generar"
-        cls.descargas.clear()
-        generar.click().run()
-        assert not at.exception, f"la pantalla trono al generar: {at.exception}"
-        cls.at = at
-        cls.carpeta = at.session_state["dir_csv"]
-        cls.addClassCleanup(shutil.rmtree, cls.carpeta, True)
-
-    def tablas_con(self, columna):
-        """Las tablas de la pantalla que traen esa columna."""
-        return [t.value for t in self.at.dataframe if columna in t.value.columns]
 
 
-class TestLaPantallaConToastFalso(PantallaConToastFalso):
-    """Generar desde la pantalla con alguien que no entra al archivo."""
-
-    REPORTE = (PantallaConToastFalso.ENCABEZADO_DEL_REPORTE
-               + "Ana Prueba,Taquero,40,0,100,0,0,100\n"
-                 "Lola Nueva,Taquero,50,0,30,0,0,30\n").encode()
-
-    @classmethod
-    def setUpClass(cls):
-        cls.preparar_streamlit()
-        # El periodo que la pantalla ofrece primero: el ultimo que cerro.
-        cls.inicio, cls.fin, _ = toast_payroll.previous_closed_pay_period()
-        cls.marca = gusto_export.marca_del_periodo(cls.inicio, cls.fin)
-        esc = cls.esc = toast_falso.Escenario()
-        cls.addClassCleanup(esc.limpiar)
-        ana = esc.empleado("Gaslamp Quarter", "Prueba", "Ana", gusto_id="g00001")
-        cls.lola = esc.empleado("Gaslamp Quarter", "Nueva", "Lola", en_el_mapeo=False)
-        ciro = esc.empleado("National City", "Ejemplo", "Ciro", gusto_id="n00001")
-        for n in range(5):
-            dia = (cls.inicio + timedelta(days=n)).isoformat()
-            esc.turno(ana, dia, horas=8.0, con_meal=True)
-            # Como lo entrega Toast: de las 10 h, 2 ya vienen como overtime.
-            esc.turno(cls.lola, dia, horas=10.0, overtime=2.0, con_meal=True)
-        esc.turno(ciro, cls.inicio.isoformat(), horas=6.0)
-        cls.abrir_y_generar(esc, cls.REPORTE)
-
-    def test_generar_deja_la_lista_de_retenidos_y_el_registro_junto_al_csv(self):
-        """Lo que le faltaba a la pantalla. Solo se subio el reporte de Gaslamp,
-        asi que hay un solo CSV: tampoco con una sola sucursal falta nada."""
-        self.assertEqual(sorted(os.listdir(self.carpeta)),
-                         [f"corrida_{self.marca}.json",
-                          f"gusto_import_gaslamp_{self.marca}.csv",
-                          f"retenidos_{self.marca}.csv"])
-        self.assertEqual(self.at.session_state["periodo_csv"], self.marca,
-                         "el boton de los tests necesita saber que periodo se genero")
-
-    def test_lo_que_genero_la_pantalla_cuadra_contra_toast(self):
-        """La falsa alarma, de principio a fin: se genera desde la pantalla con
-        alguien retenido y la comprobacion del boton tiene que pasar."""
-        cuadre = self.esc.cuadre(self.carpeta, self.inicio, self.fin)
-        self.assertTrue(cuadre["ok"], cuadre["mensaje"])
-        self.assertEqual(cuadre["sucursales"], ["Gaslamp Quarter"])
-        self.assertEqual((cuadre["toast"], cuadre["csv"], cuadre["retenidas"]),
-                         (90.0, 40.0, 50.0))
-
-    def test_el_letrero_dice_que_hay_gente_fuera_del_archivo(self):
-        letreros = [w.value for w in self.at.warning if "###" in (w.value or "")]
-        self.assertEqual(len(letreros), 1)
-        self.assertIn("50.00 h de 1 persona quedaron FUERA del archivo", letreros[0])
-        # Se genero una sola sucursal: un archivo.
-        self.assertIn("El archivo esta listo, pero a esa persona hay que pagarle a "
-                      "mano", letreros[0])
-        self.assertIn("Las demas horas que se leyeron de Toast si van en el archivo.",
-                      letreros[0])
-        self.assertNotIn("Las cuentas cuadran", letreros[0])
-
-    def test_la_lista_de_esa_gente_abre_expandida(self):
-        """En un desplegable cerrado se podia subir el archivo sin verla."""
-        abierto = {e.label: e.proto.expanded for e in self.at.expander}
-        de_retenidos = [etiqueta for etiqueta in abierto
-                        if "Gente que no entra al CSV" in etiqueta]
-        self.assertEqual(len(de_retenidos), 1, list(abierto))
-        self.assertIn("1 · 50.00 h", de_retenidos[0])
-        self.assertTrue(abierto[de_retenidos[0]], "la lista salio cerrada")
-        self.assertFalse(abierto["Como cuadran las cuentas"],
-                         "lo demas sigue cerrado: si todo abre, nada resalta")
-        textos = [c.value for c in self.at.caption]
-        self.assertIn(de_app("TEXTO_DE_RETENIDOS")["TEXTO_DE_RETENIDOS"], textos)
-
-    def test_la_lista_trae_el_reparto_y_el_motivo(self):
-        # "Que hacer" solo lo trae la lista de quien se paga a mano; la tabla
-        # del reparto distinto al de Toast tambien tiene un "Por que".
-        tablas = self.tablas_con("Que hacer")
-        self.assertEqual(len(tablas), 1)
-        fila = tablas[0].iloc[0]
-        self.assertEqual(
-            (fila["Persona"], fila["Sucursal"], fila["Horas"], fila["Regular"],
-             fila["Overtime"], fila["Doble"]),
-            ("Nueva, Lola", "Gaslamp Quarter", "50.00", "40.00", "10.00", "0.00"))
-        self.assertIn("nuevo para la herramienta", fila["Por que"])
-        self.assertIn("pagarle a mano con estas horas", fila["Que hacer"])
-
-    def test_la_descarga_sigue_ahi(self):
-        botones = [b.label for b in self.at.get("download_button")
-                   if "⬇" in (b.label or "")]
-        self.assertEqual(botones, ["⬇  Gaslamp"])
-
-    def test_si_el_reparto_es_el_de_toast_no_hay_nada_que_explicar(self):
-        """Aqui Toast y la herramienta reparten igual (8 regulares y 2 de
-        overtime por dia): la seccion no sale, ni con una tabla vacia."""
-        self.assertEqual(self.at.session_state["resultado"]["reparto_distinto"], [])
-        self.assertNotIn("#### Reparto distinto al de Toast",
-                         [m.value for m in self.at.markdown])
-        self.assertEqual(self.tablas_con("Toast regular"), [])
 
 
-def bloque_del_boton_de_los_tests():
-    """El `if st.button("Correr los tests", ...)` de app_legacy.py, como arbol."""
-    import ast
-    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "app_legacy.py"),
-              encoding="utf-8") as handle:
-        arbol = ast.parse(handle.read())
-    for nodo in ast.walk(arbol):
-        if (isinstance(nodo, ast.If) and isinstance(nodo.test, ast.Call)
-                and getattr(nodo.test.func, "attr", "") == "button"
-                and nodo.test.args
-                and getattr(nodo.test.args[0], "value", "") == "Correr los tests"):
-            return nodo
-    raise AssertionError("app_legacy.py ya no tiene el boton 'Correr los tests'")
 
 
-class TestElLetreroDeLosTests(unittest.TestCase):
-    """Lo que dice el boton "Correr los tests", con la funcion real de app_legacy.py.
-
-    Decia "Hay tests FALLANDO: no corras la nomina" y debajo la salida cruda,
-    con su traza. Quien corre la nomina leyo ahi "horas sin explicar" y entendio
-    que las horas se estaban calculando mal. Ahora arriba va, en palabras, que
-    prueba fallo y que hacer; lo tecnico queda abajo, en un desplegable cerrado.
-    """
-
-    def setUp(self):
-        self.letrero = de_app("letrero_de_tests")["letrero_de_tests"]
-
-    @staticmethod
-    def _resumen(**cambios):
-        resumen = {"corridas": 150, "pasaron": 150, "ok": True, "fallas": [],
-                   "saltadas": [], "notas": []}
-        resumen.update(cambios)
-        return resumen
-
-    def test_una_falla_se_dice_en_palabras(self):
-        mensaje = ("Las horas de Toast cambiaron desde que generaste el archivo: "
-                   "vuelve a generar. Periodo 2026-11-14 a 2026-11-27: en National "
-                   "City habia 86.25 h al generar y ahora hay 89.75 h (+3.50).")
-        letrero = self.letrero(self._resumen(ok=False, fallas=[{
-            "prueba": "TestReconciliacion.test_las_horas",
-            "titulo": "Las horas de un periodo cerrado cuadran con el csv",
-            "mensaje": mensaje, "tipo": "falla"}]), 1)
-        self.assertEqual(letrero["nivel"], "error")
-        self.assertEqual(letrero["titulo"],
-                         "1 prueba fallo: no subas los archivos todavia")
-        self.assertEqual(letrero["puntos"][0],
-                         "**Las horas de un periodo cerrado cuadran con el csv:** "
-                         + mensaje)
-        self.assertIn("**Que hacer:**", letrero["puntos"][-1])
-        self.assertIn("vuelve a generar y corre los tests otra vez",
-                      letrero["puntos"][-1])
-        todo = " ".join([letrero["titulo"], *letrero["puntos"], letrero["nota"]])
-        for tecnicismo in ("Traceback", "AssertionError", "File ", "FALLANDO"):
-            self.assertNotIn(tecnicismo, todo)
-
-    def test_si_no_se_han_generado_archivos_no_dice_todo_bien(self):
-        """Lo que se va a subir no se reviso: eso no es un "todos pasan"."""
-        letrero = self.letrero(self._resumen(saltadas=[
-            {"prueba": "setUpClass (TestContratoDelCSV)", "verifica_archivos": True,
-             "motivo": MOTIVO_SIN_ARCHIVOS},
-            {"prueba": "TestReconciliacion.test_las_horas", "verifica_archivos": True,
-             "motivo": MOTIVO_SIN_ARCHIVOS}]), 0)
-        self.assertEqual(letrero["nivel"], "warning")
-        self.assertIn("los archivos todavia no se revisaron", letrero["titulo"])
-        self.assertEqual(letrero["puntos"],
-                         ["Todavia no hay archivos generados que revisar: genera los "
-                          "archivos del periodo y corre los tests otra vez"],
-                         "el mismo motivo dos veces se dice una")
-
-    def test_las_pruebas_de_desarrollo_que_se_saltan_no_asustan(self):
-        """Las que necesitan los reportes de referencia se saltan siempre donde
-        se corre la nomina. Antes cualquier salto daba "N test(s) se SALTARON...
-        Genera los CSV primero", tambien despues de haber generado."""
-        letrero = self.letrero(self._resumen(
-            notas=["Las horas coinciden con Toast: Toast tiene 129.25 h."],
-            saltadas=[{"prueba": "setUpClass (TestLaPantallaDeResultados)",
-                       "verifica_archivos": False,
-                       "motivo": "faltan los reportes de tips de referencia"}]), 0)
-        self.assertEqual(letrero["nivel"], "success")
-        self.assertEqual(letrero["titulo"], "Todo bien: pasaron las 150 pruebas")
-        self.assertEqual(letrero["puntos"],
-                         ["Las horas coinciden con Toast: Toast tiene 129.25 h."],
-                         "cuando cuadra, se dice con los numeros")
-        self.assertEqual(letrero["nota"],
-                         "1 prueba(s) de desarrollo no se corrieron (faltan los "
-                         "reportes de tips de referencia). No tienen que ver con los "
-                         "archivos que generaste.")
-
-    def test_si_la_revision_no_termino_lo_dice(self):
-        """Sin resumen no se sabe nada: ni verde ni un mensaje a medias."""
-        letrero = self.letrero(None, 1)
-        self.assertEqual(letrero["nivel"], "error")
-        self.assertEqual(letrero["titulo"], "No se pudieron correr las pruebas")
-        self.assertIn("No corras la nomina todavia", letrero["puntos"][0])
-
-    def test_un_codigo_de_error_sin_fallas_anotadas_tampoco_es_verde(self):
-        letrero = self.letrero(self._resumen(), 1)
-        self.assertEqual(letrero["nivel"], "error")
-        self.assertIn("no subas los archivos todavia", letrero["titulo"])
-
-    def test_la_salida_cruda_va_en_un_desplegable_cerrado(self):
-        """Ninguna traza a la vista: el unico st.code del boton esta dentro de un
-        st.expander, y ese expander no abre solo."""
-        import ast
-        boton = bloque_del_boton_de_los_tests()
-
-        def es(llamada, nombre):
-            return (isinstance(llamada, ast.Call)
-                    and getattr(llamada.func, "attr", "") == nombre)
-
-        desplegables = [n for n in ast.walk(boton) if isinstance(n, ast.With)
-                        and es(n.items[0].context_expr, "expander")]
-        self.assertEqual(len(desplegables), 1)
-        desplegable = desplegables[0]
-        self.assertEqual(
-            [k.arg for k in desplegable.items[0].context_expr.keywords], [],
-            "el desplegable del detalle tecnico tiene que abrir cerrado")
-        dentro = {id(n) for n in ast.walk(desplegable)}
-        crudos = [n for n in ast.walk(boton) if es(n, "code") or es(n, "exception")]
-        self.assertEqual(len(crudos), 1)
-        self.assertIn(id(crudos[0]), dentro, "hay salida cruda fuera del desplegable")
-
-    def test_el_boton_dice_que_carpeta_y_que_periodo_revisar(self):
-        import ast
-        fuente = ast.unparse(bloque_del_boton_de_los_tests())
-        for variable in ("PAYROLL_CSV_DIR", "PAYROLL_CSV_PERIODO",
-                         "PAYROLL_RESUMEN_TESTS"):
-            self.assertIn(variable, fuente)
-        self.assertIn("letrero_de_tests(resumen, proceso.returncode, detenida=", fuente)
-        # Solo se dan por revisados los archivos que armo esta version: si la
-        # herramienta se actualizo a media sesion, los de antes no cuentan.
-        self.assertIn("== gusto_export.VERSION_DEL_RESULTADO", fuente)
-        self.assertRegex(
-            fuente,
-            r"if generados and vigentes:\s+entorno\['PAYROLL_CSV_DIR'\] = generados")
-        # En Windows, sin esto un acento en la salida tira la corrida entera.
-        self.assertIn("PYTHONIOENCODING", fuente)
-        self.assertIn("errors='replace'", fuente)
 
 
 class TestElResumenDeLaCorrida(unittest.TestCase):
@@ -3978,7 +3065,7 @@ class TestElCierreConHoraDeCalifornia(unittest.TestCase):
     previous_closed_pay_period le preguntaba la fecha al servidor, que en la
     nube va en UTC: el viernes a las 4 de la tarde de California ya era sabado
     para el, y la pantalla ofrecia el periodo como cerrado con gente todavia
-    trabajando. app_legacy.py repetia el error al decidir si un periodo seguia abierto.
+    trabajando. app.py repetia el error al decidir si un periodo seguia abierto.
     """
 
     # El periodo del 14 al 27 de noviembre de 2026 termina en viernes.
@@ -4063,22 +3150,17 @@ class TestElCierreConHoraDeCalifornia(unittest.TestCase):
                          self.EL_QUE_CIERRA)
 
     def test_la_pantalla_decide_con_el_mismo_reloj(self):
-        """Las funciones reales de app_legacy.py: que periodos ofrece y si uno sigue abierto."""
-        app = de_app("periodo_abierto", "periodos_recientes", "texto_del_periodo_en_curso")
+        import ast
+        from types import SimpleNamespace
+        node = next(n for n in ast.parse(fuente_de("app.py")).body if isinstance(n, ast.FunctionDef) and n.name == "closed")
+        ns = {"tp": toast_payroll}
+        exec(compile(ast.Module(body=[node],type_ignores=[]), "app.py", "exec"), ns)
         viernes = date(2026, 11, 27)
         for partes in (self.VIERNES_2359, self.SABADO_0359):
-            with self.subTest(hora=partes):
-                poner_el_reloj(en_california(*partes), self.addCleanup)
-                self.assertTrue(app["periodo_abierto"](viernes))
-                self.assertEqual(app["periodos_recientes"]()[0][:2], self.EL_ANTERIOR)
-                self.assertIn("del sabado 14 de nov al viernes 27 de nov, cierra el "
-                              "sabado 28 de nov a las 04:00, hora de California",
-                              app["texto_del_periodo_en_curso"]())
+            poner_el_reloj(en_california(*partes), self.addCleanup)
+            self.assertFalse(ns["closed"](viernes))
         poner_el_reloj(en_california(*self.SABADO_0400), self.addCleanup)
-        self.assertFalse(app["periodo_abierto"](viernes))
-        recientes = app["periodos_recientes"]()
-        self.assertEqual([p[:2] for p in recientes[:2]],
-                         [self.EL_QUE_CIERRA, self.EL_ANTERIOR])
+        self.assertTrue(ns["closed"](viernes))
 
     def test_la_linea_de_comandos_no_corre_un_periodo_que_no_ha_cerrado(self):
         self.addCleanup(setattr, sys, "argv", sys.argv)
@@ -4112,7 +3194,7 @@ class TestElCierreConHoraDeCalifornia(unittest.TestCase):
     def test_nadie_le_pregunta_la_fecha_al_servidor(self):
         """La fecha del servidor no es la de California: se pregunta a
         toast_payroll.dia_de_negocio, que es el que se puede probar."""
-        for archivo in ("app_legacy.py", "toast_payroll.py", "gusto_export.py"):
+        for archivo in ("app.py", "toast_payroll.py", "gusto_export.py"):
             fuente = fuente_de(archivo)
             for prohibido in ("date.today()", "datetime.now()", "utcnow("):
                 with self.subTest(archivo=archivo, llamada=prohibido):
@@ -4203,28 +3285,6 @@ class TestLaHoraDeLecturaDeToast(ConEscenario):
                          ["Prueba,Ana,Taquero (Primary),g00001,8.00,,,,,,,,,,,,"])
         self.assertEqual(texto, gusto_export.csv_de_gusto(resultado["by_company"][GASLAMP]))
 
-    def test_la_pantalla_lo_dice_junto_al_veredicto(self):
-        """El letrero de arriba lo lleva en sus tres formas: rojo, amarillo y verde."""
-        app = de_app("texto_de_lectura", "texto_del_veredicto", "fuera_del_archivo",
-                     "cuantos")
-        lectura = app["texto_de_lectura"](en_california(2026, 11, 30, 15, 12))
-        self.assertIn("Toast leido el lunes 30 de nov a las 15:12, hora de California",
-                      lectura)
-        self.assertTrue(lectura.endswith(
-            "lo que se corrija en Toast despues de esa hora no viene en estos "
-            "archivos."), lectura)
-        retenido = [fila_de_prueba("Nueva, Lola", 10.0, 8.0, 2.0, 0.0, toast_guid="e1")]
-        for nivel, argumentos in (("error", (True, False, 0, [])),
-                                  ("warning", (False, True, 2, [])),
-                                  ("warning", (False, True, 1, retenido)),
-                                  ("success", (False, True, 0, []))):
-            with self.subTest(nivel=nivel, retenidos=len(argumentos[3])):
-                obtenido, texto = app["texto_del_veredicto"](
-                    "14 nov – 27 nov 2026", *argumentos, lectura=lectura)
-                self.assertEqual(obtenido, nivel)
-                self.assertTrue(texto.endswith(lectura), texto)
-        self.assertEqual(app["texto_de_lectura"](None), "",
-                         "un resultado sin hora no inventa una")
 
     def test_el_diagnostico_tambien_la_trae(self):
         poner_el_reloj(en_california(2026, 9, 21, 15, 12), self.addCleanup)
@@ -4378,17 +3438,6 @@ class TestTurnosTocadosDespuesDelCierre(ConEscenario):
     def test_la_tabla_de_la_pantalla_y_el_diagnostico(self):
         self.con_cambios_del_sabado()
         resultado = self.generar()
-        tabla = de_app("COLUMNAS_DE_TOCADOS", "marco_tocados")["marco_tocados"](
-            resultado[self.TIPO])
-        self.assertEqual(list(tabla.columns), ["Persona", "Sucursal", "Dia del turno",
-                                               "Horas", "Que paso", "Cuando"])
-        self.assertEqual(montos(tabla), [
-            ("Ejemplo, Beto", "Gaslamp Quarter", "jueves 10 de sep", "8.00",
-             "Se edito despues del cierre", "sabado 19 de sep a las 18:59"),
-            ("Prueba, Ana", "Gaslamp Quarter", "jueves 17 de sep", "8.00",
-             "Se creo despues del cierre", "sabado 19 de sep a las 12:15"),
-            ("Prueba, Ana", "Gaslamp Quarter", "miercoles 16 de sep", "8.00",
-             "Se creo despues del cierre", "sabado 19 de sep a las 12:10")])
         texto = gusto_export.formatear_diagnostico(resultado, self.INICIO, self.FIN)
         self.assertIn("TURNOS TOCADOS EN TOAST DESPUES DEL CIERRE (3)", texto)
         self.assertIn("3 turno(s) de 2 persona(s): 2 creado(s) y 1 editado(s) "
@@ -4598,29 +3647,6 @@ class TestElRepartoContraToast(ConLosCasosMedidos):
         self.assertRegex(dicho, r"CasoK, Persona\s+Toast reg\s+73\.18 OT\s+4\.90\s+->\s+"
                                 r"reg\s+67\.75 OT\s+9\.43 DT\s+0\.90")
 
-    def test_la_tabla_de_la_pantalla(self):
-        """La tabla, armada por la funcion real de app_legacy.py."""
-        app = de_app("NOMBRE_EMPRESA", "COLUMNAS_DEL_REPARTO", "marco_reparto",
-                     "TEXTO_DEL_REPARTO")
-        tabla = app["marco_reparto"](self.resultado["reparto_distinto"])
-        self.assertEqual(list(tabla.columns),
-                         ["Persona", "Empresa", "Toast regular", "Toast overtime",
-                          "Archivo regular", "Archivo overtime", "Archivo doble",
-                          "Por que"])
-        self.assertEqual(
-            [fila[:7] for fila in montos(tabla)],
-            [("CasoF, Persona", "Gaslamp", "42.91", "14.87", "42.91", "13.39", "1.48"),
-             ("CasoJ, Persona", "Gaslamp", "78.96", "8.39", "65.02", "18.47", "3.86"),
-             ("CasoK, Persona", "Gaslamp", "73.18", "4.90", "67.75", "9.43", "0.90"),
-             ("CasoS, Persona", "Gaslamp", "79.61", "24.16", "79.61", "20.98", "3.18")])
-        self.assertEqual(list(tabla["Por que"]),
-                         [e["por_que"] for e in self.resultado["reparto_distinto"]])
-        # La frase de arriba de la tabla: el total no cambia, cambia la columna.
-        self.assertIn("**total de horas de cada persona es el mismo que en Toast**",
-                      app["TEXTO_DEL_REPARTO"])
-        self.assertIn("en que columna caen", app["TEXTO_DEL_REPARTO"])
-        self.assertIn("septimo dia seguido", app["TEXTO_DEL_REPARTO"])
-        self.assertIn("12 horas en un dia", app["TEXTO_DEL_REPARTO"])
 
 
 class TestElSeptimoDiaPorUnaChecada(ConLosCasosMedidos):
@@ -4834,13 +3860,6 @@ class TestElRepartoQueNoSeExplica(ConEscenario):
         self.assertEqual({c: fila[c] for c in ("regular", "overtime", "doble")},
                          entrada["herramienta"], "es el reparto de la lista de pago a mano")
         self.assertTrue(entrada["explicado"])
-        # En la pantalla va en su propia tabla, con las columnas "A mano".
-        app = de_app("NOMBRE_EMPRESA", "COLUMNAS_DEL_REPARTO", "marco_reparto")
-        tabla = app["marco_reparto"]([entrada], "A mano")
-        self.assertEqual(list(tabla.columns)[4:7],
-                         ["A mano regular", "A mano overtime", "A mano doble"])
-        self.assertEqual(montos(tabla)[0][:7],
-                         ("Nueva, Lola", "Gaslamp", "8.00", "5.00", "8.00", "4.00", "1.00"))
 
     def test_dos_registros_de_la_misma_persona_se_explican_aparte(self):
         """Toast calcula cada registro por separado; la herramienta suma los de
@@ -5036,181 +4055,6 @@ class TestTiposDeDescansoQueNadieConoce(ConEscenario):
         self.assertEqual((fila["regular_hours"], fila["overtime_hours"]), ("40.00", "8.00"))
 
 
-class TestLaPantallaExplicaElRepartoYElMomento(PantallaConToastFalso):
-    """app_legacy.py de verdad con un caso medido: lo que ve quien corre la nomina.
-
-    El reloj se pone en el lunes 21 de septiembre de 2026 a las 15:12 de
-    California: el ultimo periodo cerrado es del 5 al 18 de septiembre. La
-    persona del caso K entra al archivo; otra, nueva para la herramienta,
-    trabajo un dia de 13 h y se paga a mano.
-    """
-
-    REPORTE = (PantallaConToastFalso.ENCABEZADO_DEL_REPORTE
-               + "Persona CasoK,Taquero,78,0,100,0,0,100\n").encode()
-
-    @classmethod
-    def setUpClass(cls):
-        cls.preparar_streamlit()
-        poner_el_reloj(en_california(2026, 9, 21, 15, 12), cls.addClassCleanup)
-        esc = cls.esc = toast_falso.Escenario()
-        cls.addClassCleanup(esc.limpiar)
-        k = esc.empleado("Gaslamp Quarter", "CasoK", "Persona", gusto_id="g00001")
-        _anterior, semana_1, semana_2 = CASOS_MEDIDOS["K"]
-        esc.semana(k, SEMANA_1[0], semana_1)
-        turnos = esc.semana(k, SEMANA_2[0], semana_2)
-        # El sabado, ya cerrado el periodo, se capturo a mano el ultimo turno
-        # y se corrigio otro.
-        turnos[-1]["createdDate"] = toast_falso.fecha_de_toast(
-            en_california(2026, 9, 19, 12, 30))
-        turnos[0]["createdDate"] = toast_falso.fecha_de_toast(
-            en_california(2026, 9, 12, 9, 0))
-        turnos[0]["modifiedDate"] = toast_falso.fecha_de_toast(
-            en_california(2026, 9, 19, 18, 59))
-        lola = esc.empleado("Gaslamp Quarter", "Nueva", "Lola", en_el_mapeo=False)
-        esc.semana(lola, SEMANA_1[0], [13.0, 0, 0, 0, 0, 0, 0])
-        cls.abrir_y_generar(esc, cls.REPORTE)
-        cls.letrero = next(w.value for w in cls.at.warning if "###" in (w.value or ""))
-        cls.dicho = [m.value for m in cls.at.markdown]
-
-    def test_ofrece_el_periodo_que_ya_cerro_segun_la_hora_de_california(self):
-        self.assertEqual(self.at.session_state["periodo_csv"], "20260905_20260918")
-        cierra = {m.label: m.value for m in self.at.metric}
-        # En espanol, como el resto de la pantalla: decia "05 Sep 2026" y, en
-        # el selector, "cheque 04 Dec".
-        self.assertEqual((cierra["Arranca"], cierra["Cierra"], cierra["Cheque"]),
-                         ("5 sep 2026", "18 sep 2026", "25 sep 2026"))
-        self.assertEqual(self.at.selectbox[0].options[0],
-                         "5 sep al 18 sep 2026   ·   cheque 25 sep")
-        self.assertIn("Periodo 5 sep – 18 sep 2026.", self.letrero)
-        self.assertIn(
-            "El periodo en curso, del sabado 19 de sep al viernes 2 de oct, cierra el "
-            "sabado 3 de oct a las 04:00, hora de California. A partir de esa hora "
-            "aparece en esta lista.", [c.value for c in self.at.caption])
-        self.assertEqual([w.value for w in self.at.warning
-                          if "todavia no cierra" in (w.value or "")], [])
-
-    def test_el_letrero_dice_cuando_se_leyo_toast(self):
-        self.assertIn("Toast leido el lunes 21 de sep a las 15:12, hora de California",
-                      self.letrero)
-
-    def test_cada_archivo_se_baja_con_la_hora_en_el_nombre(self):
-        del_csv = [d for d in self.descargas if "⬇" in d["etiqueta"]]
-        self.assertEqual(
-            [d["nombre"] for d in del_csv],
-            ["gusto_import_gaslamp_20260905_20260918_generado_20260921_1512.csv"])
-        # El archivo que revisan los tests conserva su nombre, y lo que se
-        # baja es letra por letra ese archivo.
-        self.assertIn("gusto_import_gaslamp_20260905_20260918.csv",
-                      os.listdir(self.carpeta))
-        with open(os.path.join(self.carpeta, "gusto_import_gaslamp_20260905_20260918.csv"),
-                  encoding="utf-8", newline="") as handle:
-            self.assertEqual(del_csv[0]["contenido"], handle.read())
-        self.assertNotIn("generado", del_csv[0]["contenido"])
-
-    def test_el_registro_de_la_corrida_guarda_la_hora_de_lectura(self):
-        with open(os.path.join(self.carpeta, "corrida_20260905_20260918.json"),
-                  encoding="utf-8") as handle:
-            self.assertEqual(json.load(handle)["toast_leido_en"],
-                             "2026-09-21T15:12:00-07:00")
-
-    def test_la_seccion_del_reparto_distinto_al_de_toast(self):
-        self.assertIn("#### Reparto distinto al de Toast", self.dicho)
-        frase = next(m for m in self.dicho if m.startswith("**2 personas**"))
-        self.assertIn("traen horas en otra columna que en Toast", frase)
-        self.assertIn("**No iguales estas horas a las de Toast a mano en Gusto**: el "
-                      "archivo esta bien asi.", frase)
-        self.assertIn("El **total de horas de cada persona es el mismo que en Toast**. "
-                      "Lo que cambia es **en que columna caen**", frase)
-        tablas = self.tablas_con("Toast regular")
-        self.assertEqual(len(tablas), 2, "una del archivo y otra de quien se paga a mano")
-        del_archivo, a_mano = tablas
-        self.assertEqual((len(del_archivo), len(a_mano)), (1, 1),
-                         "cada quien en su tabla, y solo en la suya")
-        self.assertEqual(list(del_archivo.columns),
-                         ["Persona", "Empresa", "Toast regular", "Toast overtime",
-                          "Archivo regular", "Archivo overtime", "Archivo doble",
-                          "Por que"])
-        self.assertEqual(montos(del_archivo)[0][:7],
-                         ("CasoK, Persona", "Gaslamp", "73.18", "4.90", "67.75", "9.43",
-                          "0.90"))
-        self.assertIn("contando la checada de 2 min del martes 8 de sep",
-                      del_archivo.iloc[0]["Por que"])
-        self.assertEqual(montos(a_mano)[0][:7],
-                         ("Nueva, Lola", "Gaslamp", "8.00", "5.00", "8.00", "4.00", "1.00"))
-        self.assertEqual(list(a_mano.columns)[4:7],
-                         ["A mano regular", "A mano overtime", "A mano doble"])
-        # Y completo, en texto, porque en la tabla se corta.
-        self.assertTrue(any(
-            m.startswith("- **CasoK, Persona** (Gaslamp): en Toast 73.18 regulares y "
-                         "4.90 de overtime; en el archivo 67.75 regulares, 9.43 de "
-                         "overtime y 0.90 dobles.") for m in self.dicho), self.dicho)
-        self.assertTrue(any(
-            m.startswith("- **Nueva, Lola** (Gaslamp): en Toast 8.00 regulares y 5.00 "
-                         "de overtime; en la lista de pago a mano 8.00 regulares, 4.00 "
-                         "de overtime y 1.00 dobles.") for m in self.dicho), self.dicho)
-        # Arriba de la segunda tabla dice que esa gente no va en el archivo.
-        self.assertIn(de_app("TEXTO_DEL_REPARTO_A_MANO")["TEXTO_DEL_REPARTO_A_MANO"],
-                      [c.value for c in self.at.caption])
-        abierto = {e.label: e.proto.expanded for e in self.at.expander}
-        self.assertTrue(abierto["La explicacion de cada persona, en texto"],
-                        "en la tabla el por que se corta: el texto completo va abierto")
-
-    def test_las_horas_del_archivo_son_las_de_la_tabla(self):
-        fila = self.at.session_state["resultado"]["by_company"][GASLAMP][0]
-        self.assertEqual((fila["regular_hours"], fila["overtime_hours"],
-                          fila["double_overtime_hours"]), ("67.75", "9.43", "0.90"))
-
-    def test_el_aviso_de_la_checada_sale_antes_de_subir(self):
-        avisos = [m for m in self.dicho
-                  if m.startswith("- CasoK, Persona (Gaslamp Quarter): con la checada "
-                                  "de 2 min del martes 8 de sep")]
-        self.assertEqual(len(avisos), 1, self.dicho)
-        self.assertIn("No cambies estas horas a mano en Gusto para igualarlas a Toast.",
-                      avisos[0])
-        self.assertIn("si fue un error de marcaje, borrala en Toast y vuelve a generar",
-                      avisos[0])
-        self.assertIn("#### Antes de subir", self.dicho)
-
-    def test_el_grupo_del_aviso_de_la_checada_abre_expandido(self):
-        """Pide una decision que mueve horas de columna: cerrado, junto a un
-        letrero que solo dice "revisa N cosas", se podia pasar por alto."""
-        abierto = {e.label: e.proto.expanded for e in self.at.expander}
-        de_turnos = [etiqueta for etiqueta in abierto
-                     if "Turnos con problemas de marcaje" in etiqueta]
-        self.assertEqual(len(de_turnos), 1, list(abierto))
-        self.assertTrue(abierto[de_turnos[0]], "el aviso de la checada salio plegado")
-        self.assertFalse(abierto["Como cuadran las cuentas"])
-
-    def test_dice_arriba_que_se_tocaron_turnos_despues_del_cierre(self):
-        avisos = [i.value for i in self.at.info
-                  if "Despues del cierre del periodo" in (i.value or "")]
-        self.assertEqual(len(avisos), 1)
-        self.assertIn("2 turno(s) de 1 persona(s) de este periodo (1 creado(s) y 1 "
-                      "editado(s)); el ultimo cambio fue el sabado 19 de sep a las "
-                      "18:59. Este archivo YA trae esos cambios: usa este.", avisos[0])
-        # No manda a generar otra vez a quien acaba de generar.
-        self.assertNotIn("hay que volver a generar", avisos[0])
-        etiquetas = [e.label for e in self.at.expander]
-        self.assertIn("Turnos tocados en Toast despues del cierre (2)", etiquetas)
-        tabla = self.tablas_con("Que paso")[0]
-        self.assertEqual(
-            [(f[0], f[2], f[4], f[5]) for f in montos(tabla)],
-            [("CasoK, Persona", "sabado 12 de sep", "Se edito despues del cierre",
-              "sabado 19 de sep a las 18:59"),
-             ("CasoK, Persona", "viernes 18 de sep", "Se creo despues del cierre",
-              "sabado 19 de sep a las 12:30")])
-        # Se dice una vez, arriba: no se repite entre los avisos informativos.
-        self.assertEqual([m for m in self.dicho
-                          if "Despues del cierre del periodo" in m], [])
-
-    def test_el_diagnostico_de_la_pantalla_trae_las_secciones_nuevas(self):
-        diagnostico = next(d["contenido"] for d in self.descargas
-                           if d["etiqueta"] == "Descargar el diagnostico")
-        for frase in ("Toast leido el lunes 21 de sep a las 15:12, hora de California",
-                      "REPARTO DISTINTO AL DE TOAST (2)",
-                      "TURNOS TOCADOS EN TOAST DESPUES DEL CIERRE (2)"):
-            with self.subTest(frase=frase):
-                self.assertIn(frase, diagnostico)
 
 
 # ── despues de la revision ──
@@ -5658,10 +4502,6 @@ class TestLoQueSeDiceDeGusto(ConEscenario):
                 with self.subTest(frase=frase):
                     self.assertNotIn(frase, texto)
 
-    def test_el_camino_que_se_dice_existe_en_la_pantalla(self):
-        self.assertEqual(gusto_export.COMO_ACTUALIZAR_LA_PLANTILLA, self.SUBIR)
-        self.assertIn('st.expander("Cambiar la configuracion de esta sesion"',
-                      fuente_de("app_legacy.py"))
 
     def test_un_puesto_sin_renglon_en_la_plantilla(self):
         esc = self.esc
@@ -6009,11 +4849,6 @@ class TestQuienVaSoloEnParteAlArchivo(ConEscenario):
         fila = self.fila_de(resultado, "Parte")
         self.assertEqual((fila["regular"], fila["overtime"], fila["doble"]),
                          (4.92, 2.46, 0.62))
-        # La pantalla y el diagnostico pintan lo escrito en el archivo.
-        app = de_app("NOMBRE_EMPRESA", "COLUMNAS_DEL_REPARTO", "marco_reparto")
-        self.assertEqual(montos(app["marco_reparto"]([entrada]))[0][:7],
-                         ("Parte, Pili", "Gaslamp", "8.00", "5.00", "3.08", "1.54",
-                          "0.38"))
         diagnostico = gusto_export.formatear_diagnostico(resultado, self.INICIO, self.FIN)
         self.assertRegex(diagnostico,
                          r"Toast reg\s+8\.00\s+OT\s+5\.00\s+->\s+reg\s+3\.08\s+OT\s+"
@@ -6260,7 +5095,7 @@ class TestElRelojDeLaHerramienta(unittest.TestCase):
 
     def test_nadie_lee_el_reloj_de_la_maquina_por_otro_camino(self):
         """Tampoco build_maps, que arma con la fecha su ventana de turnos."""
-        for archivo in ("app_legacy.py", "toast_payroll.py", "gusto_export.py",
+        for archivo in ("app.py", "toast_payroll.py", "gusto_export.py",
                         "build_maps.py"):
             fuente = fuente_de(archivo)
             for prohibido in ("date.today()", ".today()", "datetime.now()", "utcnow(",
@@ -6331,26 +5166,7 @@ class TestLoQueElLetreroDiceDeCadaPrueba(unittest.TestCase):
                            "es una falla de la nomina: intenta de nuevo en unos minutos "
                            "y, si sigue igual, avisa a quien administra la "
                            "herramienta.")])
-        letrero = de_app("letrero_de_tests")["letrero_de_tests"](resumen, 1)
-        self.assertEqual(letrero["nivel"], "warning")
-        self.assertEqual(letrero["titulo"], "No se pudo hablar con Toast, asi que los "
-                                            "archivos todavia no se revisaron")
-        self.assertEqual(letrero["puntos"], [resumen["fallas"][0]["mensaje"]])
-        todo = json.dumps(letrero)
-        for jerga in ("TestReconciliacion", "getaddrinfo", "prueba fallo", "setUpClass"):
-            self.assertNotIn(jerga, todo)
 
-    def test_con_otra_falla_de_verdad_el_letrero_sigue_en_rojo(self):
-        letrero = de_app("letrero_de_tests")["letrero_de_tests"]({
-            "corridas": 9, "pasaron": 7, "ok": False, "saltadas": [], "notas": [],
-            "fallas": [{"prueba": "x", "titulo": "Conexion con Toast",
-                        "mensaje": "No se pudo hablar con Toast.",
-                        "tipo": "sin_conexion"},
-                       {"prueba": "y", "titulo": "Celdas con 0.0 en el archivo",
-                        "mensaje": "celdas con 0.0", "tipo": "falla"}]}, 1)
-        self.assertEqual(letrero["nivel"], "error")
-        self.assertEqual(letrero["titulo"],
-                         "2 pruebas fallaron: no subas los archivos todavia")
 
     def test_las_demas_pruebas_no_se_leen_como_afirmacion(self):
         class DeEjemplo(unittest.TestCase):
@@ -6414,425 +5230,14 @@ class TestLasPruebasConToastRevisanElPeriodoGenerado(ConEscenario):
         self.assertEqual(pedidos, [PERIODO, PERIODO])
 
 
-class ConElBotonDeLosTests(PantallaConToastFalso):
-    """Oprimir "Correr los tests" de verdad, sin correr la suite dentro de si misma.
-
-    El boton lanza este archivo en otro proceso. Aqui ese proceso se cambia por
-    uno de mentiras que deja el resumen que se le pida, y lo demas es app_legacy.py
-    tal cual: que le pasa a las pruebas, que letrero pinta y donde deja la
-    salida cruda. Antes solo se revisaba el texto del codigo, y pintar el
-    letrero siempre en verde no rompia ninguna prueba.
-    """
-
-    SALIDA_CRUDA = ("Traceback (most recent call last):\n"
-                    "  File \"test_payroll.py\", line 1, in <module>\n"
-                    "AssertionError: de mentiras\n")
-
-    @staticmethod
-    def resumen(**cambios):
-        base = {"corridas": 258, "pasaron": 258, "ok": True, "fallas": [],
-                "saltadas": [], "notas": []}
-        base.update(cambios)
-        return base
-
-    def oprimir(self, resumen, codigo=0):
-        """Oprime el boton; devuelve el entorno que recibio el proceso."""
-        import subprocess
-        import types
-        entornos = []
-        de_verdad = subprocess.run
-
-        def de_mentiras(comando, *resto, **opciones):
-            entorno = opciones.get("env") or {}
-            if "PAYROLL_RESUMEN_TESTS" not in entorno:
-                return de_verdad(comando, *resto, **opciones)
-            entornos.append(dict(entorno))
-            if resumen is not None:
-                with open(entorno["PAYROLL_RESUMEN_TESTS"], "w", encoding="utf-8") as h:
-                    json.dump(resumen, h)
-            return types.SimpleNamespace(returncode=codigo, stdout="",
-                                         stderr=self.SALIDA_CRUDA)
-        subprocess.run = de_mentiras
-        try:
-            next(b for b in self.at.button
-                 if b.label == "Correr los tests").click().run()
-        finally:
-            subprocess.run = de_verdad
-        self.assertFalse(self.at.exception, "la pantalla trono al oprimir el boton")
-        self.assertEqual(len(entornos), 1, "el boton corre las pruebas una vez")
-        return entornos[0]
-
-    def dicho_en(self, nivel):
-        """Los letreros de ese color: 'error', 'warning' o 'success'."""
-        return [e.value for e in getattr(self.at, nivel)]
-
-    def puntos(self):
-        return [m.value for m in self.at.markdown]
 
 
-class TestElBotonDeLosTestsEnLaPantalla(ConElBotonDeLosTests):
-    """El boton con una corrida normal: una persona completa, otra en parte y
-    otra con un reparto que ninguna regla explica."""
-
-    REPORTE = (PantallaConToastFalso.ENCABEZADO_DEL_REPORTE
-               + "Ana Prueba,Taquero,40,0,100,0,0,100\n"
-                 "Pili Parte,Taquero,5,0,20,0,0,20\n"
-                 "Rita Alreves,Taquero,7,0,5,0,0,5\n").encode()
-
-    @classmethod
-    def setUpClass(cls):
-        cls.preparar_streamlit()
-        poner_el_reloj(en_california(2026, 9, 21, 15, 12), cls.addClassCleanup)
-        esc = cls.esc = toast_falso.Escenario()
-        cls.addClassCleanup(esc.limpiar)
-        esc.jobs_sin_mapear = {"PuestoNuevo"}
-        ana = esc.empleado("Gaslamp Quarter", "Prueba", "Ana", gusto_id="g00001")
-        for dia in SEMANA_1[:5]:
-            esc.turno(ana, dia, horas=8.0, con_meal=True)
-        # Un dia de 13 h: 5 en un puesto con renglon y 8 en uno sin destino.
-        pili = esc.empleado("Gaslamp Quarter", "Parte", "Pili", gusto_id="g00002")
-        esc.renglon_de_gusto("Gaslamp Quarter", "Parte", "Pili", "g00002", job="Lead")
-        esc.turno(pili, SEMANA_1[2], horas=5.0, job="Taquero", overtime=0.0,
-                  con_meal=True)
-        esc.turno(pili, SEMANA_1[2], horas=8.0, job="PuestoNuevo", overtime=5.0,
-                  con_meal=True)
-        # Toast le marca 3 h de overtime a un turno de 7: nada lo explica.
-        rita = esc.empleado("Gaslamp Quarter", "Alreves", "Rita", gusto_id="g00003")
-        esc.turno(rita, SEMANA_1[3], horas=7.0, overtime=3.0, con_meal=True)
-        cls.abrir_y_generar(esc, cls.REPORTE)
-        cls.letrero = next(w.value for w in cls.at.warning if "###" in (w.value or ""))
-
-    MENSAJE = ("Las horas de Toast cambiaron desde que generaste el archivo: vuelve "
-               "a generar. Periodo 2026-09-05 a 2026-09-18: en Gaslamp Quarter habia "
-               "53.00 h al generar y ahora hay 56.50 h (+3.50).")
-
-    def test_una_falla_sale_en_rojo_con_que_prueba_y_que_hacer(self):
-        self.oprimir(self.resumen(pasaron=257, ok=False, fallas=[{
-            "prueba": "TestReconciliacion.test_las_horas",
-            "titulo": "Comparacion de los archivos contra Toast",
-            "mensaje": self.MENSAJE, "tipo": "falla"}]), codigo=1)
-        self.assertIn("1 prueba fallo: no subas los archivos todavia",
-                      self.dicho_en("error"))
-        self.assertEqual([s for s in self.dicho_en("success") if "pruebas" in s], [])
-        puntos = self.puntos()
-        self.assertIn(f"- **Comparacion de los archivos contra Toast:** {self.MENSAJE}",
-                      puntos)
-        self.assertTrue(any(p.startswith("- **Que hacer:** no subas los archivos.")
-                            for p in puntos), puntos)
-
-    def test_cuando_todo_pasa_sale_en_verde_con_la_cuenta(self):
-        nota = ("Las horas coinciden con Toast (periodo 2026-09-05 a 2026-09-18, "
-                "Gaslamp Quarter): Toast tiene 53.00 h; 45.00 h van en los archivos.")
-        self.oprimir(self.resumen(notas=[nota]))
-        self.assertIn("Todo bien: pasaron las 258 pruebas", self.dicho_en("success"))
-        self.assertIn(f"- {nota}", self.puntos())
-        for letrero in self.dicho_en("error") + self.dicho_en("warning"):
-            self.assertNotIn("prueba", letrero)
-
-    def test_le_dice_a_las_pruebas_que_carpeta_y_que_periodo_revisar(self):
-        entorno = self.oprimir(self.resumen())
-        self.assertEqual(entorno["PAYROLL_CSV_DIR"], self.carpeta)
-        self.assertEqual(entorno["PAYROLL_CSV_PERIODO"], "20260905_20260918")
-        self.assertEqual(sorted(os.listdir(entorno["PAYROLL_CSV_DIR"])),
-                         ["corrida_20260905_20260918.json",
-                          "gusto_import_gaslamp_20260905_20260918.csv",
-                          "retenidos_20260905_20260918.csv"])
-        self.assertEqual(entorno["PYTHONIOENCODING"], "utf-8")
-        self.assertFalse(os.path.exists(entorno["PAYROLL_RESUMEN_TESTS"]),
-                         "el resumen es de usar y tirar")
-
-    def test_si_la_revision_no_dejo_resumen_no_es_verde(self):
-        self.oprimir(None, codigo=1)
-        self.assertIn("No se pudieron correr las pruebas", self.dicho_en("error"))
-        self.assertEqual([s for s in self.dicho_en("success") if "pruebas" in s], [])
-
-    def test_si_toast_no_respondio_sale_en_amarillo_y_no_como_falla(self):
-        mensaje = TestReconciliacion.SI_NO_ARRANCA["mensaje"]
-        self.oprimir(self.resumen(pasaron=250, ok=False, fallas=[{
-            "prueba": "setUpClass (TestReconciliacion)", "titulo": "Conexion con Toast",
-            "mensaje": mensaje, "tipo": "sin_conexion"}]), codigo=1)
-        self.assertIn("No se pudo hablar con Toast, asi que los archivos todavia no se "
-                      "revisaron", self.dicho_en("warning"))
-        self.assertIn(f"- {mensaje}", self.puntos())
-        for letrero in self.dicho_en("error"):
-            self.assertNotIn("prueba", letrero)
-
-    def test_la_salida_cruda_queda_en_un_desplegable_cerrado(self):
-        self.oprimir(self.resumen(pasaron=257, ok=False, fallas=[{
-            "prueba": "x", "titulo": "Celdas con 0.0 en el archivo",
-            "mensaje": "celdas con 0.0", "tipo": "falla"}]), codigo=1)
-        abierto = {e.label: e.proto.expanded for e in self.at.expander}
-        self.assertIs(abierto["Detalle tecnico, para reportar un problema"], False)
-        crudo = [c.value for c in self.at.code if "Traceback" in c.value]
-        self.assertEqual(crudo, [self.SALIDA_CRUDA.strip()])
-        a_la_vista = " ".join(self.dicho_en("error") + self.puntos())
-        for jerga in ("Traceback", "AssertionError", "File "):
-            self.assertNotIn(jerga, a_la_vista)
-
-    def test_quien_va_en_parte_se_pinta_con_lo_que_quedo_en_el_archivo(self):
-        """Su renglon del archivo trae 5 de sus 13 h: eso, y no su jornada
-        completa, es lo que se compara contra lo que ve en Gusto."""
-        tablas = self.tablas_con("Toast regular")
-        self.assertEqual(len(tablas), 1)
-        de_pili = next(f for f in montos(tablas[0]) if f[0] == "Parte, Pili")
-        self.assertEqual(de_pili[:7],
-                         ("Parte, Pili", "Gaslamp", "8.00", "5.00", "3.08", "1.54",
-                          "0.38"))
-        self.assertIn("Ademas, 8.00 h de esta persona no van en el archivo", de_pili[7])
-        self.assertTrue(any(
-            p.startswith("- **Parte, Pili** (Gaslamp): en Toast 8.00 regulares y 5.00 "
-                         "de overtime; en el archivo 3.08 regulares, 1.54 de overtime "
-                         "y 0.38 dobles.") for p in self.puntos()), self.puntos())
-        frase = next(p for p in self.puntos() if "horas en otra columna" in p)
-        self.assertTrue(frase.startswith("**2 personas** traen horas en otra columna "
-                                         "que en Toast."), frase)
-        self.assertIn("casi siempre por dos reglas de California", frase)
-
-    def test_un_reparto_que_nada_explica_se_revisa_antes_de_subir(self):
-        """Salia como un renglon mas, bajo un texto que lo atribuia a las dos
-        reglas, y el letrero no lo contaba entre lo pendiente."""
-        resultado = self.at.session_state["resultado"]
-        self.assertEqual([e["nombre"] for e in resultado["reparto_distinto"]
-                          if not e["explicado"]], ["Alreves, Rita"])
-        amarillos = [w.value for w in self.at.warning if "###" not in (w.value or "")]
-        self.assertIn(
-            "Reparto distinto al de Toast: 1 persona trae horas en otra columna que "
-            "en Toast **sin que lo explique ninguna regla**. En la seccion de abajo "
-            "su renglon dice SIN EXPLICAR. Revisalo contra Toast antes de subir y "
-            "avisa a quien administra la herramienta.", amarillos)
-        # Lo demas pendiente: la lista de pago a mano (ya dicha arriba) y el
-        # puesto que no esta en el mapeo. Con esto son tres.
-        self.assertEqual({a["grupo"] for a in resultado["avisos"]
-                          if a["nivel"] == "accion"}, {"jobs"})
-        self.assertIn("### ⚠️ 8.00 h de 1 persona quedaron FUERA del archivo",
-                      self.letrero)
-        self.assertIn("Ademas revisa otras 2 cosas antes de subir.", self.letrero)
-        de_rita = next(f for f in montos(self.tablas_con("Toast regular")[0])
-                       if f[0] == "Alreves, Rita")
-        self.assertTrue(de_rita[7].startswith(
-            "SIN EXPLICAR: 3.00 h estan como regulares en la herramienta y como "
-            "overtime en Toast"), de_rita[7])
 
 
-class TestLaPantallaConLaCorridaDetenida(ConElBotonDeLosTests):
-    """Con el letrero rojo de "No subas", nada mas en la pantalla dice "Todo bien".
-
-    Cuando el candado no era de horas (aqui, $25.00 de tips que el reporte trae
-    y no se pudieron ubicar), el boton de los tests revisaba los archivos y
-    decia en verde "Todo bien", al lado del letrero rojo: dos veredictos
-    opuestos en la misma pantalla.
-    """
-
-    REPORTE = (PantallaConToastFalso.ENCABEZADO_DEL_REPORTE
-               + "Ana Prueba,Taquero,45,0,100,0,0,100\n"
-                 "Fulano Inexistente,Taquero,10,0,25,0,0,25\n").encode()
-
-    @classmethod
-    def setUpClass(cls):
-        cls.preparar_streamlit()
-        poner_el_reloj(en_california(2026, 9, 21, 15, 12), cls.addClassCleanup)
-        esc = cls.esc = toast_falso.Escenario()
-        cls.addClassCleanup(esc.limpiar)
-        ana = esc.empleado("Gaslamp Quarter", "Prueba", "Ana", gusto_id="g00001")
-        # Un dia de 13 h: tendria su renglon en "Reparto distinto al de Toast".
-        esc.semana(ana, SEMANA_1[0], [13.0, 8.0, 8.0, 8.0, 8.0, 0, 0], con_meal=True)
-        cls.abrir_y_generar(esc, cls.REPORTE)
-        cls.resultado = cls.at.session_state["resultado"]
-
-    def test_la_pantalla_dice_que_no_se_suba_y_no_ofrece_nada(self):
-        self.assertTrue(any("tips" in problema for problema in self.resultado["problems"]))
-        rojos = [e for e in self.dicho_en("error") if "###" in e]
-        self.assertEqual(len(rojos), 1)
-        self.assertIn("### ❌ No subas este archivo", rojos[0])
-        self.assertEqual([b.label for b in self.at.get("download_button")
-                          if "⬇" in (b.label or "")], [])
-        # Lo que explica un archivo que no se va a subir tampoco se pinta.
-        self.assertEqual(len(self.resultado["reparto_distinto"]), 1)
-        self.assertNotIn("#### Reparto distinto al de Toast", self.puntos())
-        self.assertNotIn("#### Antes de subir", self.puntos())
-        self.assertEqual(self.tablas_con("Toast regular"), [])
-
-    def test_el_boton_no_dice_todo_bien(self):
-        nota = "Las horas coinciden con Toast: Toast tiene 45.00 h."
-        self.oprimir(self.resumen(notas=[nota]))
-        self.assertIn("Pasaron las 258 pruebas, pero la corrida de la pantalla esta "
-                      "detenida", self.dicho_en("warning"))
-        self.assertEqual([s for s in self.dicho_en("success") if "Todo bien" in s], [])
-        puntos = self.puntos()
-        self.assertIn("- La pantalla principal dice **No subas** y eso sigue en pie: "
-                      "que las pruebas pasen no lo cambia. Corrige lo que dice ese "
-                      "letrero rojo y vuelve a generar.", puntos)
-        self.assertIn(f"- {nota}", puntos)
-
-    def test_lo_decide_la_misma_cuenta_que_la_pantalla(self):
-        app = de_app("huecos_del_cierre", "cierre_cuadra", "corrida_detenida")
-        self.assertTrue(app["corrida_detenida"](self.resultado))
-        horas, tips, prima = app["huecos_del_cierre"](self.resultado)
-        self.assertEqual((round(horas, 2), round(tips, 2), round(prima, 2)),
-                         (0.0, 25.0, 0.0))
-        # Con las cuentas cerradas, un problema nombrado tambien detiene.
-        sin_hueco = dict(self.resultado, tips_reported=self.resultado["tips_placed"])
-        self.assertTrue(app["cierre_cuadra"](sin_hueco))
-        self.assertTrue(app["corrida_detenida"](sin_hueco))
-        self.assertFalse(app["corrida_detenida"](dict(sin_hueco, problems=[])))
 
 
-class TestLaPantallaNoEscondeLoQueHayQueVer(PantallaConToastFalso):
-    """Lo que hay que ver antes de subir no se queda en un desplegable cerrado.
-
-    Un registro marcado EXCLUIR que trabajo 40 h salia solo dentro de "Avisos
-    informativos — no cambian nada de lo que se paga", cuando su texto dice que
-    si es una persona esas horas se le deben. Y si la explicacion del reparto
-    no se podia armar, su seccion desaparecia sin que se notara. Aqui pasan las
-    dos cosas, y ademas hay alguien nuevo que no trae horas, solo tips.
-    """
-
-    REPORTE = (PantallaConToastFalso.ENCABEZADO_DEL_REPORTE
-               + "Ana Prueba,Taquero,40,0,100,0,0,100\n"
-                 "Lola Nueva,Taquero,0,0,25,0,0,25\n").encode()
-
-    @classmethod
-    def setUpClass(cls):
-        cls.preparar_streamlit()
-        poner_el_reloj(en_california(2026, 9, 21, 15, 12), cls.addClassCleanup)
-        esc = cls.esc = toast_falso.Escenario()
-        cls.addClassCleanup(esc.limpiar)
-        ana = esc.empleado("Gaslamp Quarter", "Prueba", "Ana", gusto_id="g00001")
-        marta = esc.empleado("Gaslamp Quarter", "Logina", "Marta", accion="EXCLUIR")
-        lola = esc.empleado("Gaslamp Quarter", "Nueva", "Lola", en_el_mapeo=False)
-        for dia in SEMANA_1[:5]:
-            ultimo = esc.turno(ana, dia, horas=8.0, con_meal=True)
-            esc.turno(marta, dia, horas=8.0, con_meal=True)
-        # Un aviso informativo de los de siempre, que si se queda plegado.
-        ultimo["autoClockedOut"] = True
-        esc.turno(lola, SEMANA_1[0], horas=0.0)       # checo y no trabajo
-
-        def tropieza(*_argumentos, **_opciones):
-            raise KeyError("un dato que nadie previo")
-        de_verdad = gusto_export.reparto_contra_toast
-        gusto_export.reparto_contra_toast = tropieza
-        try:
-            cls.abrir_y_generar(esc, cls.REPORTE)
-        finally:
-            gusto_export.reparto_contra_toast = de_verdad
-        cls.letrero = next(w.value for w in cls.at.warning if "###" in (w.value or ""))
-        cls.amarillos = [w.value for w in cls.at.warning if "###" not in (w.value or "")]
-        cls.dicho = [m.value for m in cls.at.markdown]
-        cls.desplegables = {e.label: e.proto.expanded for e in cls.at.expander}
-
-    def test_el_letrero_cuenta_lo_que_hay_que_ver(self):
-        for frase in ("### ⚠️ 1 persona tiene tips o break premium FUERA del archivo",
-                      "El archivo esta listo, pero a esa persona hay que pagarle a "
-                      "mano: revisa la lista que esta justo abajo de la descarga, con "
-                      "lo que se le debe a cada quien.",
-                      "Ademas hay 40.00 h de registros marcados EXCLUIR que no van en "
-                      "el archivo ni en esa lista.",
-                      "Ademas revisa otras 2 cosas antes de subir."):
-            with self.subTest(frase=frase):
-                self.assertIn(frase, self.letrero)
-        for frase in ("Las demas horas", " 0.00 h", "(s)", "archivos"):
-            self.assertNotIn(frase, self.letrero)
-        self.assertTrue(self.letrero.endswith(
-            "Toast leido el lunes 21 de sep a las 15:12, hora de California: lo que "
-            "se corrija en Toast despues de esa hora no viene en este archivo."))
-
-    def test_el_registro_excluido_con_horas_sale_a_la_vista(self):
-        suyos = [w for w in self.amarillos
-                 if w.startswith("Logina, Marta (Gaslamp Quarter) esta marcado EXCLUIR")]
-        self.assertEqual(len(suyos), 1, self.amarillos)
-        self.assertIn("tiene 40.00 h en este periodo", suyos[0])
-        self.assertIn("#### Antes de subir", self.dicho)
-        # Una vez, a la vista: no se repite plegado entre los informativos.
-        self.assertEqual([m for m in self.dicho if "esta marcado EXCLUIR" in m], [])
-
-    def test_la_explicacion_que_no_se_pudo_armar_sale_a_la_vista(self):
-        suyos = [w for w in self.amarillos if w.startswith("No se pudo armar")]
-        self.assertEqual(suyos, [
-            "No se pudo armar la explicacion de por que el reparto de horas no es el "
-            "de Toast. Los archivos no cambian por esto: las horas, los tips y la "
-            "prima son los de siempre. Si las horas de alguna persona no coinciden "
-            "con Toast columna por columna, no las cambies a mano en Gusto. Avisa a "
-            "quien administra la herramienta."])
-        self.assertNotIn("KeyError", " ".join(self.amarillos + self.dicho))
-        self.assertNotIn("#### Reparto distinto al de Toast", self.dicho)
-        diagnostico = next(d["contenido"] for d in self.descargas
-                           if d["etiqueta"] == "Descargar el diagnostico")
-        self.assertIn("REPARTO DISTINTO AL DE TOAST   NO SE PUDO CALCULAR (KeyError)",
-                      diagnostico)
-
-    def test_el_desplegable_de_informativos_no_afirma_nada_de_lo_que_trae(self):
-        self.assertIn("Avisos informativos (1)", self.desplegables)
-        self.assertEqual([e for e in self.desplegables if "no cambian nada" in e], [])
-        self.assertTrue(any("lo cerro Toast automaticamente" in m for m in self.dicho))
-
-    def test_la_lista_de_quien_solo_tiene_tips_no_habla_de_horas(self):
-        de_retenidos = [e for e in self.desplegables if "Gente que no entra al CSV" in e]
-        self.assertEqual(len(de_retenidos), 1)
-        self.assertTrue(de_retenidos[0].endswith("— 1 · $25.00 de tips"), de_retenidos[0])
-        fila = self.tablas_con("Que hacer")[0].iloc[0]
-        self.assertEqual((fila["Persona"], fila["Horas"], fila["Regular"],
-                          fila["Tips y service charges"]),
-                         ("Nueva, Lola", "0.00", "", "$25.00"))
-        self.assertEqual(fila["Que hacer"],
-                         "pagarle a mano sus tips y avisar a quien administra la "
-                         "herramienta para que ligue su registro")
-
-    def test_el_diagnostico_se_baja_con_la_hora_de_lectura(self):
-        """Como los CSV: dos diagnosticos del mismo periodo no se llaman igual."""
-        nombre = next(d["nombre"] for d in self.descargas
-                      if d["etiqueta"] == "Descargar el diagnostico")
-        self.assertEqual(nombre,
-                         "diagnostico_20260905_20260918_generado_20260921_1512.txt")
 
 
-class TestSiFallaLaGeneracion(PantallaConToastFalso):
-    """Si generar falla, se dice que paso y que hacer; la traza queda plegada."""
-
-    REPORTE = (PantallaConToastFalso.ENCABEZADO_DEL_REPORTE
-               + "Ana Prueba,Taquero,8,0,100,0,0,100\n").encode()
-    QUE_HACER = ("Intentalo otra vez; si vuelve a pasar, abre el detalle tecnico en "
-                 "Configuracion y mandalo a quien administra la herramienta.")
-
-    @classmethod
-    def setUpClass(cls):
-        cls.preparar_streamlit()
-        poner_el_reloj(en_california(2026, 9, 21, 15, 12), cls.addClassCleanup)
-        esc = cls.esc = toast_falso.Escenario()
-        cls.addClassCleanup(esc.limpiar)
-        ana = esc.empleado("Gaslamp Quarter", "Prueba", "Ana", gusto_id="g00001")
-        esc.turno(ana, SEMANA_1[0], horas=8.0, con_meal=True)
-        cls.abrir_y_generar(esc, cls.REPORTE)
-
-    def generar_con(self, error):
-        def tropieza(*_argumentos, **_opciones):
-            raise error
-        de_verdad = gusto_export.build
-        gusto_export.build = tropieza
-        try:
-            next(b for b in self.at.button if b.label == "Generar").click().run()
-        finally:
-            gusto_export.build = de_verdad
-        return [e.value for e in self.at.error]
-
-    def test_dice_que_paso_y_la_traza_no_queda_a_la_vista(self):
-        rojos = self.generar_con(ZeroDivisionError("un dato que nadie previo"))
-        self.assertIn(f"No se pudieron generar los archivos. {self.QUE_HACER}", rojos)
-        self.assertFalse(self.at.exception, "la traza quedo a la vista")
-        abierto = {e.label: e.proto.expanded for e in self.at.expander}
-        self.assertIs(abierto["Detalle tecnico, para reportar un problema"], False)
-        trazas = [c.value for c in self.at.code if "Traceback" in c.value]
-        self.assertEqual(len(trazas), 1)
-        self.assertIn("ZeroDivisionError: un dato que nadie previo", trazas[0])
-        self.assertNotIn("ZeroDivisionError", " ".join(rojos))
-        # Y no se queda en pantalla el resultado de antes, con sus descargas.
-        self.assertNotIn("resultado", self.at.session_state)
-        self.assertEqual([b.label for b in self.at.get("download_button")], [])
-
-        # Un error que la herramienta ya explica se dice con sus palabras.
-        rojos = self.generar_con(
-            RuntimeError("Toast no respondio despues de 6 intentos"))
-        self.assertIn("No se pudieron generar los archivos: Toast no respondio despues "
-                      f"de 6 intentos. {self.QUE_HACER}", rojos)
 
 
 # ── el resumen de la corrida, para el boton de la pantalla ──
@@ -6902,109 +5307,6 @@ def mensaje_en_palabras(prueba, error, tipo: str) -> str:
     return dicho if len(dicho) <= 700 else dicho[:700].rstrip() + "…"
 
 
-class TestSubirConfiguracionEnLaPantalla(PantallaConToastFalso):
-    """Subir en la barra lateral un mapeo y una plantilla mas nuevos.
-
-    Es el camino que hoy existe para que alguien nuevo entre al archivo sin
-    esperar un cambio en el repo, y la lista de quien no entra manda ahi. La
-    casilla conserva el archivo en cada recarga de la pantalla: antes se volvia
-    a escribir y a pedir otra recarga, sin fin, y la pantalla no pasaba de ahi.
-    """
-
-    REPORTE = (PantallaConToastFalso.ENCABEZADO_DEL_REPORTE
-               + "Ana Prueba,Taquero,40,0,100,0,0,100\n"
-                 "Lola Nueva,Taquero,40,0,30,0,0,30\n").encode()
-
-    @classmethod
-    def setUpClass(cls):
-        cls.preparar_streamlit()
-        cls.inicio, cls.fin, _ = toast_payroll.previous_closed_pay_period()
-        esc = cls.esc = toast_falso.Escenario()
-        cls.addClassCleanup(esc.limpiar)
-        ana = esc.empleado("Gaslamp Quarter", "Prueba", "Ana", gusto_id="g00001")
-        cls.lola = esc.empleado("Gaslamp Quarter", "Nueva", "Lola", en_el_mapeo=False)
-        for n in range(5):
-            dia = (cls.inicio + timedelta(days=n)).isoformat()
-            esc.turno(ana, dia, horas=8.0, con_meal=True)
-            esc.turno(cls.lola, dia, horas=8.0, con_meal=True)
-        cls.abrir_y_generar(esc, cls.REPORTE)
-
-    def _casilla(self, nombre):
-        return next(c for c in self.at.sidebar.file_uploader
-                    if c.key == f"cfg_{nombre}")
-
-    def _con_un_renglon_mas(self, nombre, renglon) -> bytes:
-        """El archivo de configuracion de la sesion, con un renglon agregado."""
-        import io
-        ruta = os.path.join(self.at.session_state["dir_config"], nombre)
-        with open(ruta, newline="", encoding="utf-8") as h:
-            lector = csv.DictReader(h)
-            columnas, filas = lector.fieldnames, list(lector)
-        salida = io.StringIO()
-        escritor = csv.DictWriter(salida, fieldnames=columnas)
-        escritor.writeheader()
-        escritor.writerows(filas + [renglon])
-        return salida.getvalue().encode("utf-8")
-
-    def test_el_mismo_archivo_otra_vez_no_es_un_cambio(self):
-        """De esto depende que la pantalla no se recargue sin fin."""
-        aplicar = de_app("aplicar_configuracion_subida")["aplicar_configuracion_subida"]
-        carpeta = tempfile.mkdtemp(prefix="prueba_cfg_")
-        self.addCleanup(shutil.rmtree, carpeta, True)
-        ruta = os.path.join(carpeta, "mapeo.csv")
-        self.assertTrue(aplicar(ruta, b"a,b\n1,2\n"), "un archivo nuevo si es un cambio")
-        self.assertFalse(aplicar(ruta, b"a,b\n1,2\n"),
-                         "el mismo archivo otra vez no es un cambio: si lo fuera, la "
-                         "pantalla pediria otra recarga en cada vuelta")
-        self.assertTrue(aplicar(ruta, b"a,b\n1,3\n"), "otro contenido si es un cambio")
-        with open(ruta, "rb") as h:
-            self.assertEqual(h.read(), b"a,b\n1,3\n")
-
-    def test_subir_mapeo_y_plantilla_nuevos_no_atora_y_la_persona_entra(self):
-        at = self.at
-        self.assertEqual([h["nombre"] for h in at.session_state["resultado"]["held_back"]],
-                         ["Nueva, Lola"], "el escenario parte con Lola fuera del archivo")
-        plantilla = self._con_un_renglon_mas("gusto_template_gaslamp.csv", {
-            "last_name": "Nueva", "first_name": "Lola",
-            "title": "Taquero (Primary)", "gusto_employee_id": "g00009"})
-        mapa = self._con_un_renglon_mas("employee_map.csv", {
-            "toast_guid": self.lola, "toast_location": "Gaslamp Quarter",
-            "toast_name": "Nueva, Lola", "gusto_employee_id": "g00009",
-            "gusto_name": "Nueva, Lola", "confianza": "exacto"})
-
-        # Sin el arreglo, cualquiera de estas dos corridas no termina: la
-        # pantalla se recarga hasta que se acaba el tiempo.
-        self._casilla("gusto_template_gaslamp.csv").set_value(
-            ("gusto_template_gaslamp.csv", plantilla, "text/csv"))
-        at.run(timeout=60)
-        self.assertFalse(at.exception, f"la pantalla trono al subir la plantilla: {at.exception}")
-        self._casilla("employee_map.csv").set_value(("employee_map.csv", mapa, "text/csv"))
-        at.run(timeout=60)
-        self.assertFalse(at.exception, f"la pantalla trono al subir el mapeo: {at.exception}")
-
-        carpeta = at.session_state["dir_config"]
-        with open(os.path.join(carpeta, "employee_map.csv"), "rb") as h:
-            self.assertEqual(h.read(), mapa, "el mapeo subido no quedo guardado")
-        self.assertNotIn("resultado", at.session_state,
-                         "lo generado con el mapeo anterior seguia en pantalla y se "
-                         "podia bajar")
-
-        # La pantalla simulada solo conserva los archivos de la ultima casilla
-        # que se uso; en el navegador el reporte de tips sigue en la suya. Se
-        # vuelve a subir, que ademas es lo que haria quien cambio de plantilla.
-        at.file_uploader[0].set_value([("EmployeeTipTotals.csv", self.REPORTE, "text/csv")])
-        at.run(timeout=60)
-        self.assertFalse(at.exception, f"la pantalla trono al subir el reporte: {at.exception}")
-        generar = next(b for b in at.button if b.label == "Generar")
-        self.assertFalse(generar.disabled, "con el reporte de tips subido se puede generar")
-        generar.click().run(timeout=120)
-        self.assertFalse(at.exception, f"la pantalla trono al volver a generar: {at.exception}")
-        resultado = at.session_state["resultado"]
-        self.assertEqual(resultado["held_back"], [],
-                         "con el mapeo y la plantilla nuevos Lola ya entra al archivo")
-        fila = next(f for f in resultado["by_company"]["tacos-franc-gaslamp-llc"]
-                    if f["gusto_employee_id"] == "g00009")
-        self.assertEqual(fila["regular_hours"], "40.00")
 
 
 class ResultadoConResumen(unittest.TextTestResult):

@@ -1,8 +1,8 @@
-> **Entrada vigente:** `app.py` (RC3 identidad y puestos). `app_expert.py` sólo redirige a `app.py` por compatibilidad temporal. `app_legacy.py` conserva la interfaz anterior para pruebas, no desplegarla. Las instrucciones antiguas quedan subordinadas al modo CSV completo.
+> **Entrada única vigente:** `app.py` (RC3 identidad y puestos). Las instrucciones antiguas quedan subordinadas al modo CSV completo.
 
 # Payroll Workspace — candidato de aceptación
 
-La aplicación existente V9 (`app_legacy.py`) permanece intacta. El nuevo punto de entrada es `app.py`. No cambia el motor de cálculo, la configuración de Neon, los secretos ni las operaciones de Gusto. Los únicos cambios remotos posibles son las confirmaciones explícitas de mapeo en las tablas existentes (igual que en V9). Gusto se consulta en solo lectura.
+La aplicación consolidada usa únicamente `app.py`. No cambia el motor de cálculo, la configuración de Neon, los secretos ni las operaciones de Gusto. Los únicos cambios remotos posibles son las confirmaciones explícitas de mapeo en las tablas existentes (igual que en V9). Gusto se consulta en solo lectura.
 
 ## Qué problema resuelve
 - Una vista operativa por periodo, con calendario oficial y estado de Gusto por LLC; ausencia o ambigüedad no se toma como pendiente. Los periodos ya procesados o con estado desconocido permiten análisis y cálculo, pero no liberación para pago.
@@ -42,7 +42,7 @@ Para probar: abrir `app.py`, consultar calendario, analizar periodo, usar Resolv
 
 ## Candidata de validación histórica (entrega de cierre)
 
-No modifica el motor de horas, overtime, propinas, primas, mapeos ni esquemas SQL. Mantiene Gusto en solo lectura para producción. Usar **`app.py`** como punto de entrada; `app_legacy.py` conserva la interfaz anterior para las pruebas y respaldo. Sustituir todos los archivos de la entrega juntos, no únicamente el punto de entrada. Mantener los Secrets existentes y las decisiones en Neon; conservar copia de configuración personalizada antes de copiar los CSV base. No ejecutar dos consumidores OAuth simultáneamente.
+No modifica el motor de horas, overtime, propinas, primas, mapeos ni esquemas SQL. Mantiene Gusto en solo lectura para producción. Usar **`app.py`** como punto de entrada. Sustituir todos los archivos de la entrega juntos, no únicamente el punto de entrada. Mantener los Secrets existentes y las decisiones en Neon; conservar copia de configuración personalizada antes de copiar los CSV base. No ejecutar dos consumidores OAuth simultáneamente.
 
 ### Prueba operativa con 19 septiembre–2 octubre de 2026
 
