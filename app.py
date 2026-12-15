@@ -24,6 +24,7 @@ import payroll_delivery as delivery
 import payroll_resolution as guided
 import payroll_exceptions as ex
 import payroll_exceptions_ui as exui
+import salario_minimo
 import gusto_history as gh
 import gusto_history_compare as hc
 from gusto_debug import Aliases, report as debug_report
@@ -881,6 +882,13 @@ with st.container(border=True):
     if not technical:
         st.caption('Incluido en los CSV: '+fmt(result['hours_placed'])+' h · '+fmt(result['premium_placed'])+' h de primas · '+usd(result['tips_placed'])+' en propinas/cargos.')
     blockers=w.final_reasons(result,complete_csv=True,with_warnings=True)+delivery.source_reasons(result,reports)
+    # Aviso, no bloqueo: la tarifa la corrige nómina en Gusto.
+    low_wage,missing_wage=salario_minimo.revisar(result)
+    if low_wage:
+        st.warning(f'{len(low_wage)} turno(s) con tarifa de Gusto por debajo del salario mínimo. Corrige la tarifa en Gusto antes de pagar; esta app no la cambia.')
+        with st.expander('Turnos bajo el salario mínimo'):
+            st.dataframe([{**r,'Empresa':LABEL.get(r['Empresa'],r['Empresa'])} for r in low_wage],hide_index=True)
+    for c,y in missing_wage: st.caption(f'Sin salario mínimo registrado para {y} en {LABEL.get(c,c)}: no se comparó. Pide a Desarrollo agregarlo en salario_minimo.py.')
     historical=all(v['state']=='processed' for v in states.values())
     if historical:
         st.info('Periodo ya procesado en Gusto. Puedes revisar la tabla, pero no volver a exportarla para pago.')

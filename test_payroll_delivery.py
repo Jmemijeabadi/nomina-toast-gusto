@@ -108,6 +108,18 @@ class DeliveryTests(unittest.TestCase):
     def test_real_integrity_problem_not_waived(self):
         r,_=complete_fixture();r['problems'].append('Unknown issue');self.assertTrue(delivery.policy_reasons(r))
         r,_=complete_fixture();r['avisos'].append(dict(nivel='bloquea',tipo='cuadre_horas',texto='Missing hours'));self.assertTrue(delivery.policy_reasons(r))
+    def test_unverifiable_gusto_compensation_blocks_unless_salaried(self):
+        for status in sorted(delivery.UNVERIFIABLE_RATE):
+            r,reports=complete_fixture(); r['gusto_run_audit'][A]['salary'][0]['Estado']=status
+            self.assertTrue(any('no es por hora' in x for x in delivery.policy_reasons(r)),status)
+            r['gusto_run_audit'][A]['salary'][0]['Salaried']=True
+            self.assertEqual(release(result=r,reports=reports,complete_csv=True,with_warnings=True),[],status)
+    def test_minimum_wage_is_noted_in_the_delivery_but_does_not_block(self):
+        r,reports=complete_fixture()
+        r['gusto_run_audit'][B]['salary'][0].update({'Fecha':'2026-12-01','Tarifa Gusto':'17.00','Empleado Toast':'Persona B','Puesto Gusto':'Server'})
+        self.assertEqual(release(result=r,reports=reports,complete_csv=True,with_warnings=True),[])
+        text=zipfile.ZipFile(BytesIO(delivery.delivery_zip(r,P))).read('LEER_ANTES_DE_PROCESAR.txt').decode()
+        self.assertIn('BAJO EL SALARIO MÍNIMO',text); self.assertIn('Gusto 17.00 / mínimo 17.75',text)
     def test_unconfigured_location_blocks_only_with_shifts(self):
         r,reports=complete_fixture()
         r['avisos'].append(dict(nivel='informativo',tipo='sucursal_sin_empresa_sin_horas',texto='Nueva existe sin turnos'))

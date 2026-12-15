@@ -7,10 +7,17 @@ from io import StringIO, BytesIO
 import csv
 import zipfile
 import gusto_export as ge
+import salario_minimo
 from gusto_sync import title
 
 POLICY = 'csv_completo_v2'
 TIP_FIELDS = ('cash', 'non_cash', 'gratuity')
+# Estados de gusto_reconcile.rate_for_day que no son una diferencia de tarifa sino que
+# no se sabe si Gusto pagará esas horas por hora. Bloquean (salvo turnos de asalariados,
+# como en el control anterior). 'Diferencia salarial', 'Turno anterior a tarifa vigente'
+# y 'Tarifa Toast ausente' siguen siendo avisos.
+UNVERIFIABLE_RATE = frozenset({'Puesto no horario o unidad no verificable', 'Compensación vigente no verificable',
+                               'Fecha de vigencia no verificable', 'Tarifa Gusto no verificable'})
 HOUR_FIELDS = ('regular', 'overtime', 'doble')
 STATUSES = {'csv','identidad_pendiente','sin_destino','cuenta_no_persona'}
 ZERO = Decimal(0)
@@ -199,6 +206,8 @@ def policy_reasons(result):
                 k=key(shift.get('code'),shift.get('gusto_title'))
                 if k not in destinations or live[k]!=1 or shift.get('excluded') or shift.get('pending') or not shift.get('identity_verified') or rate.get('UUID empleado Gusto')!=identities.get(shift.get('toast_guid')):
                     out.append(f'{c}: hay turnos sin destino laboral verificado en el CSV.')
+                if rate.get('Estado') in UNVERIFIABLE_RATE and not rate.get('Salaried'):
+                    out.append(f'{c}: hay turnos en un puesto de Gusto que no es por hora o cuya compensación no se puede verificar. Revisa el puesto en Gusto.')
                 worked[k]+=h
             for r in csv.DictReader(StringIO(ge.csv_de_gusto(result['by_company'][c]))):
                 k=key(r['gusto_employee_id'],r['title'])
@@ -242,10 +251,13 @@ def delivery_zip(result, period):
     """
     blockers=policy_reasons(result)
     if blockers: raise ValueError('Entrega no válida: '+ '; '.join(blockers))
+    low,missing=salario_minimo.revisar(result)
+    minimum='\n\nTARIFAS DE GUSTO BAJO EL SALARIO MÍNIMO (corrígelas en Gusto antes de pagar):\n'+'\n'.join(f"{r['Empresa']} | {r['Empleado']} | {r['Fecha']} | {r['Puesto Gusto']} | Gusto {r['Tarifa Gusto']} / mínimo {r['Mínimo']}" for r in low) if low else ''
+    minimum+=''.join(f'\nSin salario mínimo registrado para {y} en {c}: no se comparó.' for c,y in missing)
     out=BytesIO(); mark=ge.marca_del_periodo(*period)
     with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as z:
         for c,rows in result['by_company'].items():
             filename=ge.nombre_de_descarga(c,mark,result.get(ge.CLAVE_HORA_DE_LECTURA))
             z.writestr(filename,ge.csv_de_gusto(rows).encode('utf-8'))
-        z.writestr('LEER_ANTES_DE_PROCESAR.txt','ENTREGA COMPLETA DE PARTIDAS DE ORIGEN\n'+f'Periodo: {period[0]} a {period[1]}\nHoras en CSV: {result["hours_placed"]}\nPrimas (h): {result["premium_placed"]}\nPropinas y cargos (USD): {result["tips_placed"]}\nSin partidas retenidas. Importar únicamente los dos CSV gusto_import en su respectiva empresa, una sola vez.\nLas tarifas aplicables y avisos requieren revisión de nómina; no se modifica Gusto desde esta aplicación. Los ajustes posteriores en Gusto no son supervisados por esta herramienta.\n'+ '\n'.join(str(x) for x in dict.fromkeys([a.get('texto','') for a in result.get('avisos',[])]+list(result.get('warnings',[]))+list(result.get('revisar',[]))) if x) + '\n\nAVISOS DE TARIFAS (no modifican Gusto):\n' + '\n'.join(f"{c} | {r.get('Empleado Toast','')} | {r.get('Fecha','')} | {r.get('Puesto Toast','')} → {r.get('Puesto Gusto','')} | Toast {r.get('Tarifa Toast','')} / Gusto {r.get('Tarifa Gusto','')} | {r.get('Estado','')}" for c,a in result.get('gusto_run_audit',{}).items() for r in a.get('salary',[]) if r.get('Estado')!='OK' and number(r.get('Horas del turno'))>0))
+        z.writestr('LEER_ANTES_DE_PROCESAR.txt','ENTREGA COMPLETA DE PARTIDAS DE ORIGEN\n'+f'Periodo: {period[0]} a {period[1]}\nHoras en CSV: {result["hours_placed"]}\nPrimas (h): {result["premium_placed"]}\nPropinas y cargos (USD): {result["tips_placed"]}\nSin partidas retenidas. Importar únicamente los dos CSV gusto_import en su respectiva empresa, una sola vez.\nLas tarifas aplicables y avisos requieren revisión de nómina; no se modifica Gusto desde esta aplicación. Los ajustes posteriores en Gusto no son supervisados por esta herramienta.\n'+ '\n'.join(str(x) for x in dict.fromkeys([a.get('texto','') for a in result.get('avisos',[])]+list(result.get('warnings',[]))+list(result.get('revisar',[]))) if x) + '\n\nAVISOS DE TARIFAS (no modifican Gusto):\n' + '\n'.join(f"{c} | {r.get('Empleado Toast','')} | {r.get('Fecha','')} | {r.get('Puesto Toast','')} → {r.get('Puesto Gusto','')} | Toast {r.get('Tarifa Toast','')} / Gusto {r.get('Tarifa Gusto','')} | {r.get('Estado','')}" for c,a in result.get('gusto_run_audit',{}).items() for r in a.get('salary',[]) if r.get('Estado')!='OK' and number(r.get('Horas del turno'))>0)+minimum)
     return out.getvalue()
