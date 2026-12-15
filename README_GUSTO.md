@@ -218,3 +218,44 @@ reconstruye el historial completo ni sustituye el análisis de deducciones,
 impuestos, reglas laborales o propinas manuales. Las escrituras en producción
 siguen deshabilitadas. Las pruebas son locales; validar en Streamlit con ambos
 catálogos y reportes de Tips Manager antes de utilizar para pago real.
+
+## V8 · Centro de control y UX/UI
+
+Instalación: copiar el proyecto completo sobre el repositorio privado (incluyendo
+`.streamlit/config.toml`, que contiene sólo el tema visual), revisar cambios y
+hacer commit/push. No reemplazar `.streamlit/secrets.toml`, `.git` ni mapas
+locales posteriores. No requiere migración de Neon ni autorización OAuth nueva.
+
+- Seleccionar periodo, pulsar **Analizar ambas empresas**, filtrar el resumen
+  por sucursal y elegir una incidencia. Las vistas de resolución están en el
+  menú lateral; el botón de la incidencia preselecciona sucursal y, cuando es
+  posible, empleado/puesto. Los nombres/puntos son evidencia, no probabilidades.
+- Cada turno cuenta una sola vez en la barra de cobertura (identidad, puesto,
+  salario, marcaje, asalariado/no comparado, sin verificar o sin incidencia).
+  La bandeja puede mostrar más de una alerta por turno; sus horas no se suman.
+- El impacto base compara tarifas aplicables: (Gusto - Toast) × horas. El neto
+  puede compensar diferencias de signo contrario; el absoluto no. No incluye OT,
+  impuestos, primas ni implica un importe adeudado confirmado.
+- El catálogo completo se solicita con `gusto employee list --all --status all`
+  (CLI v0.5.0). Se verifica empresa, paginación y conteos. Los registros no
+  activos quedan separados del catálogo utilizable; sirven sólo como evidencia
+  de búsqueda de identidad en ambas LLCs. No se crean destinos de pago históricos
+  ni se modifican salarios/puestos en Gusto. La comparación de cambios de
+  catálogo es entre consultas consecutivas de la misma sesión, no un historial
+  persistente de altas/bajas ni una reconstrucción de vigencias pasadas.
+- Después de cada confirmación se verifica la revisión y el contenido guardado
+  en Neon. Si no se puede comprobar, se invalida la vista y se pide volver a
+  analizar antes de repetir; el commit podría haberse aplicado.
+- El diagnóstico `toast-gusto-debug/4` incluye agregados del centro de control,
+  estado de recepción de tips, frescura del análisis y conteos históricos. No
+  contiene los nombres ni contactos del catálogo histórico. Mantener privado.
+- El modo administrado conserva la verificación final de V7 y los bloqueos de
+  exportación. El resumen previo no certifica el pago, no valida el sueldo fijo
+  de los asalariados y no sustituye el cierre de horas, propinas y primas.
+  Las escrituras de producción permanecen deshabilitadas.
+
+Pruebas locales: `python -m unittest discover -q` (427 casos reportados, 415
+aprobados, 12 omitidos). En este entorno no se instaló Streamlit ni se conectó
+Neon real; falta verificar el render y guardado en la instancia desplegada. Se
+reprodujeron los agregados del JSON real V7 del 14–27 nov 2026 a partir de sus
+incidencias y auditoría salarial ya calculadas (no nueva consulta a Gusto).

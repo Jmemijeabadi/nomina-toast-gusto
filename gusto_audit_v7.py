@@ -54,13 +54,14 @@ def tip_destination(individual, global_map, jobs, person, location, toast_title)
 def salary_audit(data, analysis):
     """Same historical compensation validation as post-run audit; never alter wages."""
     eff=data['effective']; roster=data['roster']; statuses={j['GUID']:j for j in eff['job_status']}
-    shifts=[]
-    for r in analysis['shifts']:
+    shifts=[]; indexes=[]
+    for i,r in enumerate(analysis['shifts']):
         g,j=r['toast_id'],r['toast_job_id']; m=eff['employees'].get(g,{})
         dest=eff.get('individual_jobs',{}).get((g,j),statuses.get(j,{}).get('Destino','') if statuses.get(j,{}).get('Estado')=='OK' else '')
         if r.get('salaried') or r['hours']<=0: continue
+        indexes.append(i)
         shifts.append(dict(toast_guid=g,job_guid=j,code=m.get('gusto_employee_id'),gusto_title=dest,toast_title=statuses.get(j,{}).get('Puesto Toast',''),date=r['date'],hours=r['hours'],rate=r['rate'],open=r['open'],pending=m.get('pendiente',True),excluded=m.get('excluir'),identity_verified=g in eff['verified'],employee=m.get('toast_name')))
-    return gr.shift_rates(shifts,roster,eff['template'])
+    return [{**row,'shift_index':i} for i,row in zip(indexes,gr.shift_rates(shifts,roster,eff['template']))]
 
 
 def grouped_rates(rows):

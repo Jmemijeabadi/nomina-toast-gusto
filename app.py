@@ -38,6 +38,7 @@ import gusto_export
 import gusto_streamlit
 import gusto_mapping_ui
 import gusto_audit_v7
+import gusto_dashboard
 import toast_payroll
 from toast_payroll import (ToastClient, previous_closed_pay_period,
                            resolve_locations)
@@ -65,7 +66,7 @@ COLUMNAS_CON_DATO = (
     "custom_earning_distributed_service_charges",
 )
 
-st.set_page_config(page_title="Nomina Toast a Gusto", page_icon="💸", layout="wide")
+st.set_page_config(page_title="Nómina | Toast ↔ Gusto", page_icon="📋", layout="wide")
 
 CENTAVO = 0.05          # tolerancia del cierre de cuentas
 HORA_TOLERANCIA = 0.05
@@ -119,6 +120,7 @@ def exigir_acceso() -> None:
 
 
 exigir_acceso()
+gusto_dashboard.style(st)
 
 
 # Las columnas de la vista previa: como se llaman en pantalla, de que columna del
@@ -765,7 +767,13 @@ def fechas_del_nombre(nombre: str) -> tuple | None:
 # ───────────────────────────── barra lateral ─────────────────────────────
 
 with st.sidebar:
-    st.header("Estado")
+    st.header("Nómina · TEF")
+    st.caption("TOAST ↔ GUSTO  ·  V8")
+    st.markdown("**Flujo operativo**")
+    st.caption("1 · Periodo   →   2 · Incidencias   →   3 · Propinas   →   4 · Exportación")
+    workspace_nav_slot=st.empty()
+    st.divider()
+    st.markdown("**Conexiones y configuración**")
 
     tiene_credenciales = bool(os.environ.get("TOAST_CLIENT_ID")
                               and os.environ.get("TOAST_CLIENT_SECRET"))
@@ -909,11 +917,12 @@ with st.sidebar:
 
 # ───────────────────────────── paso 1: periodo ─────────────────────────────
 
-st.title("Nomina: de Toast a Gusto")
+st.title("Centro de nómina · Toast ↔ Gusto")
+st.caption("Tacos El Franc | Plaza Bonita y Gaslamp · Auditoría preventiva · V8")
 
 gusto_streamlit.calendar_panel()
 
-st.subheader("1. Elige el periodo")
+st.subheader("1. Periodo de pago")
 
 locales = periodos_recientes()
 oficiales = gusto_streamlit.official_options(lambda fin: not periodo_abierto(fin))
@@ -954,10 +963,10 @@ if periodo_abierto(fin):
 # se quedaba sin casilla. Paso al aparecer Tacos El Franc - Fresno.
 con_empresa = [l for l in locations if l["configured"]]
 
-managed_mapping = gusto_mapping_ui.panel(get_client(), locations, (inicio, fin))
+managed_mapping = gusto_mapping_ui.panel(get_client(), locations, (inicio, fin), nav_slot=workspace_nav_slot)
 debug_slot = st.empty()
 
-st.subheader("3. Sube los reportes de tips" if gusto_streamlit.configured() else "2. Sube los reportes de tips")
+st.subheader("3. Propinas y cargos de servicio" if gusto_streamlit.configured() else "2. Sube los reportes de tips")
 st.caption("En Toast Web: **Reports → Labor → Tip management**, vista **By Day**, "
            f"con el rango **{inicio:%Y-%m-%d}** a **{fin:%Y-%m-%d}**, una vez por "
            f"sucursal. **Suelta los archivos aqui juntos:** no importa como se "
@@ -1056,7 +1065,10 @@ elif subidos and faltantes:
 
 # ───────────────────────────── paso 3: generar ─────────────────────────────
 
-st.subheader("4. Genera y revisa la nómina" if gusto_streamlit.configured() else "3. Genera los CSV")
+st.subheader("4. Validar y exportar" if gusto_streamlit.configured() else "3. Genera los CSV")
+if gusto_streamlit.configured():
+    gusto_dashboard.flag(st, "REPORTES DE TIPS RECIBIDOS" if subidos and not con_problema and not faltantes else "TIPS PENDIENTES / REVISAR", "green" if subidos and not con_problema and not faltantes else "amber")
+    st.caption(f"{len(subidos)} de {len(con_empresa)} sucursales con reporte reconocido. Generar crea una vista previa; la exportación definitiva depende de los controles finales.")
 
 preflight_ready = not managed_mapping or gusto_mapping_ui.ready_for_period(locations, (inicio, fin), subidos)
 if not preflight_ready:
@@ -1537,4 +1549,4 @@ if resultado and vigente and not con_problema:
 # One support download, also when a generation failed. Render into a slot above the upload step.
 if gusto_streamlit.configured():
     with debug_slot.container():
-        gusto_mapping_ui.debug_panel(resultado, (inicio, fin), managed_mapping, stale=not vigente)
+        gusto_mapping_ui.debug_panel(resultado, (inicio, fin), managed_mapping, stale=not vigente, tips_loaded=set(subidos) if not con_problema else ())
