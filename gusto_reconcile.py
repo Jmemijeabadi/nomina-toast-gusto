@@ -172,7 +172,7 @@ def shift_rates(shifts, roster, template):
                     'Horas del turno':s.get('hours'), 'Tarifa Toast':str(actual) if actual is not None else None,
                     'Tarifa Gusto':str(expected) if expected is not None else None,
                     'Diferencia USD/h':str(expected-actual) if expected is not None and actual is not None else None,
-                    'Estado':status})
+                    'Estado':status,'Salaried':bool(s.get('salaried'))})
     return out
 
 

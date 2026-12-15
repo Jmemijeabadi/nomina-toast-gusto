@@ -13,7 +13,7 @@ from pathlib import PurePath
 import gusto_mapping as gm
 from gusto_sync import FIELDS, UNSUPPORTED
 
-SCHEMA = 'toast-gusto-debug/2'
+SCHEMA = 'toast-gusto-debug/3'
 
 
 def number(v):
@@ -84,7 +84,7 @@ def public_catalog(c, company, a):
 
 def report(catalogs, result=None, period=None, errors=None, mode=None, calendar=None, stale=False, alias_key=None, run_period=None, analysis=None):
     a=Aliases(alias_key); result=result or {}; errors=errors or {}; period=period or ()
-    out=dict(schema=SCHEMA,app_version='V6',created_at=datetime.now(timezone.utc).isoformat(),
+    out=dict(schema=SCHEMA,app_version='V7',created_at=datetime.now(timezone.utc).isoformat(),
              privacy='Pseudonymous IDs consistent within the Streamlit session; confidential payroll quantities; no names/contact data/raw responses/secrets/free-text notes.',
              period=[str(x) for x in period],mode=mode,stale_run=bool(stale),
              catalogs={c:public_catalog(d,c,a) for c,d in catalogs.items()},
@@ -106,7 +106,9 @@ def report(catalogs, result=None, period=None, errors=None, mode=None, calendar=
             shifts=[dict(toast_id=alias('toast',r['toast_id']),toast_job_id=alias('toast_job',r['toast_job_id']),date=r['date'],hours=number(r['hours']),rate=number(r['rate']),open=r['open'],salaried=r['salaried'],cash_tips=number(r['cash_tips']),non_cash_tips=number(r['non_cash_tips']),service_charges=number(r['service_charges'])) for r in p['shifts']],
             issues=[dict(toast_id=alias('toast',r['toast_id']),toast_job_id=alias('toast_job',r['toast_job_id']),date=r['date'],hours=number(r['hours']),reasons=r['reasons']) for r in p.get('issues',[])],
             review=[dict(gusto_id=alias('gusto',r['gusto_id']),status=r['status'],toast_id=alias('toast',r.get('toast_id')),candidates=[dict(toast_id=alias('toast',v['toast_id']),score=v['score'],evidence=v['evidence'],hours=number(v['hours'])) for v in r['candidates']]) for r in p.get('review',[])],
-            review_available='review' in p, tips_manager_loaded=False)
+            review_available='review' in p, tips_manager_loaded=False,
+            salary_available='salary' in p, salary=[dict(toast_id=alias('toast',r['GUID Toast']),toast_job_id=alias('toast_job',r['GUID puesto Toast']),gusto_id=alias('gusto',r['UUID empleado Gusto']),gusto_job_id=alias('gusto_job',r['UUID puesto Gusto']),date=r['Fecha'],hours=number(r['Horas del turno']),toast_rate=number(r['Tarifa Toast']),gusto_rate=number(r['Tarifa Gusto']),status=r['Estado']) for r in p.get('salary',[])],
+            individual_jobs=[dict(toast_id=alias('toast',g),toast_job_id=alias('toast_job',j),destination=job_title(v),usable=bool(v)) for (g,j),v in p.get('individual_jobs',{}).items()])
     if not result: return out
     run=dict(period=list(run_period or result.get('mapping_v4',{}).get('period') or []),engine_version=result.get('version'),mapping_revisions=result.get('mapping_v4',{}).get('revisions',{}),
              totals={k:number(result.get(k)) for k in ('hours_reported','hours_placed','hours_held','hours_excluded','premium_reported','premium_placed','premium_held','tips_reported','tips_placed','tips_a_mano')},
@@ -142,6 +144,7 @@ def report(catalogs, result=None, period=None, errors=None, mode=None, calendar=
         possible=owners.get(r.get('toast_guid'),set()); c=next(iter(possible)) if len(possible)==1 else short_to_company.get(r.get('sucursal'),'unknown')
         run['held'].append(dict(company=c,toast_id=a.id(c,'toast',r.get('toast_guid')),case=job_title(r.get('caso')),
              amounts={k:number(r.get(k)) for k in ('horas','regular','overtime','doble','tips','prima')}))
+    run['export_blockers']=result.get('v7_export_blockers',[])
     out['run']=run
     return out
 
@@ -156,7 +159,7 @@ def safe_error(exc):
                 ('modificó','revision_conflict'),('cambió','stale_data'),('plantilla','template'),
                 ('postgresql','database'),('mapeo','mapping'),('catálogo','catalog'))
     category=next((label for phrase,label in categories if phrase in message),'other')
-    allowed={'app.py','gusto_mapping_ui.py','gusto_preflight.py','gusto_mapping.py','gusto_debug.py','gusto_client.py','gusto_vault.py','gusto_export.py','gusto_streamlit.py','toast_payroll.py','gusto_reconcile.py','gusto_sync.py'}
+    allowed={'app.py','gusto_mapping_ui.py','gusto_preflight.py','gusto_audit_v7.py','gusto_mapping.py','gusto_debug.py','gusto_client.py','gusto_vault.py','gusto_export.py','gusto_streamlit.py','toast_payroll.py','gusto_reconcile.py','gusto_sync.py'}
     frames=[dict(file=PurePath(f.filename).name,line=f.lineno,function=f.name) for f in traceback.extract_tb(exc.__traceback__) if PurePath(f.filename).name in allowed]
     return dict(type=type(exc).__name__,category=category,frames=frames[-8:])
 

@@ -190,3 +190,31 @@ la validación de interfaz y conexión real. Los datos de Gusto con puesto sin
 título, UUID ambiguo, etc. se muestran con motivo específico; no se inventan
 puestos. La lectura previa agrega consultas Toast; no sustituye la lectura
 fresca durante generación.
+
+## V7 — auditoría preventiva y puestos individuales
+
+En modo Gusto + mapeos guardados, selecciona el periodo y pulsa Analizar periodo.
+La pestaña Puestos y salarios muestra automáticamente las diferencias de tarifa
+por empleado, puesto y horas afectadas. Se verifica la compensación vigente y
+su fecha efectiva; cuando falta historial, no se supone una tarifa histórica.
+No se cambia ningún salario en Toast o Gusto.
+
+Las equivalencias individuales se guardan cifradas en la misma tabla de mapeos
+V4, dentro de `individual_jobs`, con GUID Toast de persona y puesto, UUID Gusto
+de empleado y puesto, motivo y revisión. Una equivalencia retirada o inválida
+no vuelve al mapa general silenciosamente. Se aplica en el motor de horas y
+resolución de tips por puesto cuando el nombre del puesto Toast es inequívoco.
+No modifica el catálogo Gusto ni autoriza pagos. Verifica el resultado antes de
+pagar. No requiere nueva migración SQL ni secretos.
+
+Después de generar, se impide la descarga definitiva en la interfaz cuando
+quedan horas, primas o propinas retenidas o sin asignar, o cuando en modo
+Gusto falta auditoría salarial final, hay turnos abiertos o diferencias de tarifa
+en turnos horarios positivos. El modo CSV local no ofrece la misma garantía de
+comparación Gusto. El diagnóstico JSON (`toast-gusto-debug/3`) incluye la
+comparación previa, equivalencias individuales y motivos del bloqueo final.
+Los diagnósticos no son una aprobación de pago. La comparación salarial no
+reconstruye el historial completo ni sustituye el análisis de deducciones,
+impuestos, reglas laborales o propinas manuales. Las escrituras en producción
+siguen deshabilitadas. Las pruebas son locales; validar en Streamlit con ambos
+catálogos y reportes de Tips Manager antes de utilizar para pago real.

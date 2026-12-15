@@ -79,8 +79,10 @@ def period_issues(data, analysis):
         reasons=[]
         if not g or g not in actual: reasons.append('employee_missing_toast')
         if not m.get('gusto_employee_id'): reasons.append('employee_excluded' if m.get('excluir') else 'employee_unlinked')
-        if not j or job.get('Estado')!='OK': reasons.append('job_unlinked_or_missing')
-        elif m.get('gusto_employee_id') and gm.title(job['Destino']) not in templates[m['gusto_employee_id']]: reasons.append('job_not_assigned_to_employee')
+        individual=eff.get('individual_jobs',{})
+        dest=individual.get((g,j),job.get('Destino','') if job.get('Estado')=='OK' else '')
+        if not j or not dest: reasons.append('job_unlinked_or_missing')
+        elif m.get('gusto_employee_id') and gm.title(dest) not in templates[m['gusto_employee_id']]: reasons.append('job_not_assigned_to_employee')
         if r['open']: reasons.append('open_shift')
         if reasons: issues.append(dict(toast_id=g,toast_job_id=j,date=r['date'],hours=r['hours'],reasons=reasons))
     return issues

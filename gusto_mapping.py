@@ -119,7 +119,7 @@ def dynamic_template(roster, company_id):
 
 
 def decision(kind, source, target, reason):
-    if kind not in ('employee','job','employee_exclusion','job_pending','employee_pending') or not text(source) or not text(reason):
+    if kind not in ('employee','job','employee_exclusion','job_pending','employee_pending','individual_job','individual_job_pending') or not text(source) or not text(reason):
         raise GustoError('Decisión incompleta: se requiere motivo.')
     if len(text(reason))>300: raise GustoError('Motivo demasiado largo.')
     return {'kind':kind,'source':text(source),'target':text(target),'reason':text(reason)}
@@ -127,6 +127,13 @@ def decision(kind, source, target, reason):
 
 def apply_decision(state,d):
     out=deepcopy(state); kind=d['kind']; source=d['source']; target=d['target']
+    if kind.startswith('individual_job'):
+        from gusto_audit_v7 import parse_key
+        parse_key(source)
+        if kind=='individual_job':
+            eid,jid=json.loads(target); uuid(eid); uuid(jid)
+        out.setdefault('individual_jobs',{})[source]=d
+        return out
     group='employees' if kind.startswith('employee') else 'jobs'
     if kind=='employee':
         target=uuid(target)
@@ -215,7 +222,9 @@ def effective(location, company_id, roster, toast_employees, toast_jobs, legacy_
         job_status.append({'Puesto Toast':text(j.get('title')),'GUID':guid,'Destino':jobs.get((short,src),''),'Estado':label})
     linked={m['gusto_employee_id'] for m in overrides.values() if m['gusto_employee_id']}
     unlinked=[{'Empleado Gusto':name(e),'Código':text(e.get('employee_code')),'Estado':'Sin vínculo validado'} for e in by_id.values() if active(e) and text(e.get('employee_code')) not in linked]
-    return {'employees':overrides,'jobs':jobs,'template':rows,'status':status,'job_status':job_status,'issues':issues,'verified':verified,'unlinked':unlinked}
+    from gusto_audit_v7 import effective_bindings
+    individual=effective_bindings(state,overrides,roster,toast_jobs,rows)
+    return {'individual_jobs':individual,'employees':overrides,'jobs':jobs,'template':rows,'status':status,'job_status':job_status,'issues':issues,'verified':verified,'unlinked':unlinked}
 
 
 class MappingStore:
@@ -265,8 +274,8 @@ class MappingStore:
             for r,t,b in rows:
                 event=self.unseal(b)
                 for d in event['decisions']:
-                    group='employees' if d['kind'].startswith('employee') else 'jobs'
-                    previous=event['before'][group].get(d['source'],{})
+                    group='individual_jobs' if d['kind'].startswith('individual_job') else 'employees' if d['kind'].startswith('employee') else 'jobs'
+                    previous=event['before'].get(group,{}).get(d['source'],{})
                     out.append({'Revisión':r,'UTC':str(t),'Operador (declarado)':event['operator'],
                         'Tipo':d['kind'],'Origen Toast':d['source'],'Destino':d['target'],
                         'Destino anterior':previous.get('target',''),'Motivo':d['reason']})

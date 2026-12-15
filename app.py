@@ -37,6 +37,7 @@ import streamlit as st
 import gusto_export
 import gusto_streamlit
 import gusto_mapping_ui
+import gusto_audit_v7
 import toast_payroll
 from toast_payroll import (ToastClient, previous_closed_pay_period,
                            resolve_locations)
@@ -457,7 +458,7 @@ def corrida_detenida(resultado: dict) -> bool:
 
     El unico candado: un descuadre que la herramienta NO pudo atribuir.
     """
-    return bool(resultado.get("problems")) or not cierre_cuadra(resultado)
+    return bool(resultado.get("problems")) or not cierre_cuadra(resultado) or bool(resultado.get("v7_export_blockers"))
 
 
 # Avisos informativos que no se pueden quedar en el desplegable cerrado del
@@ -1104,6 +1105,7 @@ if st.button("Generar", type="primary", disabled=not subidos or bool(con_problem
                 except Exception as e:
                     gusto_mapping_ui.record_error("run_audit", e)
                     resultado["gusto_run_audit"] = {}
+        resultado["v7_export_blockers"] = gusto_audit_v7.final_blockers(resultado, managed_mapping)
         if managed_mapping:
             st.rerun()  # Refresh the review queue with the just-computed hours.
     except Exception as error:
@@ -1277,6 +1279,9 @@ if resultado and vigente:
             st.dataframe([{'Posible vínculo': ' / '.join(x)} for x in info['cross']], hide_index=True)
     gusto_streamlit.run_audit_panel(resultado, locations)
 
+    if resultado.get("v7_export_blockers"):
+        st.error("Exportación definitiva bloqueada. Corrige las siguientes incidencias y vuelve a generar:")
+        for reason in resultado["v7_export_blockers"]: st.write(reason)
     # ── 2. descargas ──
     if not bloqueado and filas_por_empresa:
         columnas = st.columns(len(filas_por_empresa))
@@ -1315,7 +1320,7 @@ if resultado and vigente:
                    "data**, un archivo por empresa.")
 
     # ── 3. antes de subir ──
-    if pendientes and not bloqueado:
+    if pendientes and (not bloqueado or resultado.get("v7_export_blockers")):
         st.markdown("#### Antes de subir")
 
         # Primero lo que no es de ningun grupo y no puede quedar plegado.

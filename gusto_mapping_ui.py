@@ -4,6 +4,7 @@ import streamlit as st
 import gusto_mapping as gm
 import gusto_debug as gd
 import gusto_preflight as pf
+import gusto_audit_v7 as av
 import secrets
 from gusto_sync import fingerprint
 import gusto_streamlit as gs
@@ -58,7 +59,7 @@ def current_revisions(locations):
 
 
 def snapshot(toast, locations):
-    employees={}; jobs={}; templates={}; verified=set(); revisions={}; rosters={}; issues=[]
+    employees={}; jobs={}; individual_jobs={}; templates={}; verified=set(); revisions={}; rosters={}; issues=[]
     for location in locations:
         if not location['configured']: continue
         if location['company'] not in gs.COMPANIES: raise GustoError('Empresa sin integración Gusto V4.')
@@ -69,7 +70,7 @@ def snapshot(toast, locations):
         st.session_state['mapping_snapshot_'+company]=data
         e=data['effective']
         if company in templates or set(employees)&set(e['employees']): raise GustoError('Sucursales o GUID ambiguos: no se genera.')
-        employees.update(e['employees']); jobs.update(e['jobs']); templates[company]=e['template']; verified.update(e['verified']); revisions[company]=data['revision']; rosters[company]=data['roster']
+        employees.update(e['employees']); jobs.update(e['jobs']); individual_jobs.update(e['individual_jobs']); templates[company]=e['template']; verified.update(e['verified']); revisions[company]=data['revision']; rosters[company]=data['roster']
         issues.extend([dict(x,Empresa=gs.COMPANIES[company]) for x in e['issues']])
     if current_revisions(locations)!=revisions: raise GustoError('Cambió el mapa durante la consulta. Regenera.')
     # Employee code is used as a person key by legacy engine. Do not allow collision across LLCs.
@@ -92,7 +93,7 @@ def snapshot(toast, locations):
             if labels not in cross: cross.append(labels)
     # Do not keep contact data in the run snapshot.
     clean_rosters={c:[{k:v for k,v in e.items() if k not in ('email','work_email')} for e in r] for c,r in rosters.items()}
-    return dict(employees=employees,jobs=jobs,templates=templates,verified=verified,revisions=revisions,rosters=clean_rosters,issues=issues,cross=cross,identity=gs.connection_identity())
+    return dict(employees=employees,jobs=jobs,individual_jobs=individual_jobs,templates=templates,verified=verified,revisions=revisions,rosters=clean_rosters,issues=issues,cross=cross,identity=gs.connection_identity())
 
 
 def invalidate():
@@ -127,6 +128,8 @@ def _save(s,d,location,kind,guid,target,reason,actor,key):
         raise GustoError('El vínculo no es utilizable: revisa destino, duplicados o relación entre LLCs.')
     if kind=='job' and not any(r['GUID']==guid and r['Estado']=='OK' for r in next_data['effective']['job_status']):
         raise GustoError('El puesto no es utilizable: revisa duplicados o destino.')
+    if kind=='individual_job' and not next_data['effective']['individual_jobs'].get(av.parse_key(guid)):
+        raise GustoError('El puesto individual no pertenece al empleado vinculado o no está vigente.')
     next_data['revision']=s.save(d['revision'],[change],actor)
     invalidate()
     remember(next_data,location['company'],base)
@@ -209,6 +212,55 @@ def reverse_panel(s,d,location,analysis,actor,key):
         st.dataframe([{'Gusto':r['name'],'Toast':d['effective']['employees'].get(r['toast_id'],{}).get('toast_name','')} for r in rows if r['status']=='linked'],hide_index=True)
 
 
+def individual_panel(s,d,location,analysis,actor,key):
+    if analysis is None:
+        st.info('Analiza el periodo para revisar puestos y salarios.'); return
+    company=location['company']; eff=d['effective']; rev=d['revision']
+    people={gm.text(t.get('guid')):gm.toast_name(t) for t in d['people']}
+    roles={gm.text(j.get('guid')):gm.text(j.get('title')) for j in d['jobs'] if not j.get('deleted')}
+    bycode={gm.text(e.get('employee_code')):e for e in d['roster'] if gm.active(e)}
+    cases={}
+    for r in pf.period_issues(d,analysis):
+        if not set(r['reasons']) & {'job_unlinked_or_missing','job_not_assigned_to_employee'}: continue
+        g,j=r['toast_id'],r['toast_job_id']
+        if g in people and j in roles and eff['employees'].get(g,{}).get('gusto_employee_id'):
+            cases[(g,j)]=cases.get((g,j),0)+r['hours']
+    show_saved=st.checkbox('Mostrar equivalencias individuales ya guardadas',key='individual_saved_'+company)
+    if show_saved:
+        for g,j in eff.get('individual_jobs',{}):
+            if g in people and j in roles and eff['employees'].get(g,{}).get('gusto_employee_id'):
+                cases.setdefault((g,j),sum(r['hours'] for r in analysis['shifts'] if (r['toast_id'],r['toast_job_id'])==(g,j)))
+    if cases:
+        st.markdown('**Puestos por empleado**')
+        ordered=sorted(cases,key=lambda k:-cases[k]); w='individual_source_'+company
+        if st.session_state.get(w) not in ordered: st.session_state.pop(w,None)
+        g,j=st.selectbox('Empleado y puesto Toast',ordered,format_func=lambda k:f"{people[k[0]]} · {roles[k[1]]} · {cases[k]:.2f} h",key=w)
+        code=eff['employees'][g]['gusto_employee_id']; e=bycode[code]
+        allowed={gm.title(r['title']) for r in eff['template'] if r['gusto_employee_id']==code}
+        opts={x['uuid']:x for x in e['jobs'] if gm.title(x['title']) in allowed}
+        source_rates=sorted({str(r['rate']) for r in analysis['shifts'] if (r['toast_id'],r['toast_job_id'])==(g,j)})
+        st.caption(f"Toast: {roles[j]} · tarifas: {', '.join(source_rates)} USD/h. Gusto: {gm.name(e)}.")
+        existing=eff.get('individual_jobs',{}).get((g,j))
+        choices=[None]+list(opts); target=st.selectbox('Puesto autorizado de este empleado en Gusto',choices,format_func=lambda v:'Selecciona puesto' if v is None else f"{opts[v]['title']} · {opts[v].get('rate','?')} USD / {opts[v].get('payment_unit','?')}",key=f'individual_target_{company}_{g}_{j}_{rev}')
+        st.caption('Confirma sólo si el puesto corresponde al trabajo y a la compensación aplicable. No modifica salarios ni puestos en Gusto.')
+        if existing: st.caption('Equivalencia individual actual: '+existing)
+        if st.button('Guardar equivalencia individual',type='primary',disabled=not actor.strip() or not target,key='individual_save_'+company):
+            try:
+                change=av.binding(g,j,e['uuid'],target,'Equivalencia de puesto revisada por operador V7')
+                _save(s,d,location,change['kind'],change['source'],change['target'],change['reason'],actor,key)
+            except Exception as ex: record_error('mapping_save:'+company,ex); gs.show_error(ex)
+        if (g,j) in eff.get('individual_jobs',{}) and st.button('Dejar equivalencia individual pendiente',disabled=not actor.strip(),key='individual_pending_'+company):
+            try: _save(s,d,location,'individual_job_pending',av.key(g,j),'','Equivalencia retirada por operador',actor,key)
+            except Exception as ex: record_error('mapping_save:'+company,ex); gs.show_error(ex)
+    else: st.success('No hay puestos individuales pendientes para empleados vinculados con turnos.')
+    st.markdown('**Auditoría salarial previa**')
+    rates=av.salary_audit(d,analysis); grouped=av.grouped_rates(rates)
+    if grouped:
+        st.warning('Corrige el salario o verifica el historial en el sistema correspondiente y vuelve a analizar. No se cambian las tarifas automáticamente.')
+        st.dataframe([{'Empleado':people.get(r['GUID Toast'],'Sin registro'),'Puesto Toast':r['Puesto Toast'],'Puesto Gusto':r['Puesto Gusto'],'Horas':round(r['Horas del turno'],2),'Turnos':r['Turnos'],'Toast USD/h':r['Tarifa Toast'],'Gusto USD/h':r['Tarifa Gusto'],'Estado':r['Estado']} for r in grouped],hide_index=True,width='stretch')
+    else: st.info('No hay diferencias en los turnos horarios comparables. Los turnos sin identidad o puesto se revisan por separado.')
+
+
 def panel(toast,locations,period=None):
     if not gs.configured(): return False
     locs=[l for l in locations if l['configured'] and l['company'] in gs.COMPANIES]
@@ -257,6 +309,9 @@ def panel(toast,locations,period=None):
     if analysis is None: st.warning('No hay lectura vigente de turnos para este periodo. Pulsa Analizar periodo.')
     else:
         issues=pf.period_issues(d,analysis)
+        rates=av.salary_audit(d,analysis)
+        wage_issues=av.grouped_rates(rates)
+        st.caption(f"{len(wage_issues)} grupos de incidencias salariales · {sum(r['Horas del turno'] for r in wage_issues):.2f} h para revisar en Puestos y salarios.")
         st.caption(f"{len(analysis['shifts'])} turnos · {sum(worked.values()):.2f} h Toast · {len(issues)} turnos con incidencias de identidad, puesto o marcaje.")
         if issues:
             with st.expander('Incidencias de turnos del periodo',expanded=False):
@@ -272,7 +327,7 @@ def panel(toast,locations,period=None):
     if worked is not None:
         st.caption(f"{sum((r['hours'] or 0)>0 for r in pending)} empleados pendientes con horas en el análisis de este periodo.")
     actor=st.text_input('Operador responsable (una sola vez)',key='mapping_actor',placeholder='Tu nombre')
-    tabs=st.tabs(['Vincular desde Gusto','Turnos / corregir vínculos','Puestos','Avanzado'])
+    tabs=st.tabs(['Vincular desde Gusto','Turnos / corregir vínculos','Puestos y salarios','Avanzado'])
     with tabs[0]:
         reverse_panel(s,d,location,analysis,actor,key)
     with tabs[1]:
@@ -288,6 +343,14 @@ def panel(toast,locations,period=None):
             guid=st.selectbox('Empleado en Toast',list(by),format_func=lambda g:(by[g]['Toast'] or '(sin nombre actual)')+' · '+(f"{by[g]['hours']:.2f} h · " if by[g]['hours'] is not None else '')+by[g]['Estado']+(' · archivado/no visible' if by[g]['archived'] else ''),key=emp_key)
             r=by[guid]; t=people.get(guid,{}); old=tp.load_employee_map().get(guid,{})
             cands=[x for x in gm.suggestions(t,roster,old.get('gusto_employee_id') or old.get('gusto_employee_id_propuesto','')) if x[1] in idx]
+            for other in locs:
+                oc=other['company']
+                if oc==company: continue
+                od=st.session_state.get('mapping_snapshot_'+oc)
+                if od and t:
+                    other_idx={x['uuid']:x for x in od['roster'] if gm.active(x)}
+                    matches=[(score,eid,why) for score,eid,why in gm.suggestions(t,od['roster']) if score>=40]
+                    if matches: st.info('Posibles coincidencias en '+gs.COMPANIES[oc]+': '+', '.join(gm.name(other_idx[eid])+' ('+why+')' for score,eid,why in matches[:5])+'. Sólo investigación; no se vinculan entre LLCs.')
             ranked=[i for _,i,_ in cands]; evidence={i:why for _,i,why in cands}
             current=next((i for i,e in idx.items() if r['Código'] and r['Código']==gm.text(e.get('employee_code'))),None)
             options=[None]+ranked+sorted(set(idx)-set(ranked),key=lambda i:gm.name(idx[i]).casefold())
@@ -328,6 +391,8 @@ def panel(toast,locations,period=None):
                 st.caption('Otros candidatos (no se ligan automáticamente)')
                 st.dataframe([{'Empleado Gusto':gm.name(idx[i]),'Evidencia':why,'Puntos':score} for score,i,why in cands],hide_index=True)
     with tabs[2]:
+        individual_panel(s,d,location,analysis,actor,key)
+        st.markdown('**Equivalencias generales de puestos**')
         show_jobs=st.checkbox('Mostrar también los puestos ligados',key='mapping_jobs_all_'+company)
         jr=eff['job_status'] if show_jobs else [r for r in pending_jobs if worked_jobs is None or r['GUID'] in worked_jobs]
         jr=sorted(jr,key=lambda r:(r['Estado']=='OK',-(worked_jobs or {}).get(r['GUID'],0),r['Puesto Toast']))
@@ -372,8 +437,10 @@ def debug_panel(result, period, managed, stale=False):
                 d=st.session_state.get('mapping_snapshot_'+c)
                 if d and d['scope'][2]==p['location']:
                     analysis[c]['issues']=pf.period_issues(d,p)
+                    analysis[c]['salary']=av.salary_audit(d,p)
+                    analysis[c]['individual_jobs']=d['effective'].get('individual_jobs',{})
                     analysis[c]['review']=pf.reverse_queue(d,tp.load_employee_map(),p)
             data=gd.dumps(catalogs,result,period,errors,'managed' if managed else 'legacy',st.session_state.get('gusto_calendar_result'),stale,alias_key=alias_key(),run_period=st.session_state.get('debug_run_period_v5'),analysis=analysis)
-            st.download_button('Descargar diagnóstico técnico JSON',data,file_name=f'diagnostico_v6_{period[0]}_{period[1]}.json',mime='application/json',key='debug_v5_json')
+            st.download_button('Descargar diagnóstico técnico JSON',data,file_name=f'diagnostico_v7_{period[0]}_{period[1]}.json',mime='application/json',key='debug_v5_json')
         except Exception as e:
             record_error('debug_export',e); st.error('No se pudo crear el diagnóstico JSON.')
