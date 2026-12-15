@@ -63,6 +63,27 @@ class DevelopmentAccess(unittest.TestCase):
         # Una sesión que se equivoca y espera no cierra la app antes de 15 fallos.
         self.assertGreaterEqual(ux.APP_MAX_ATTEMPTS,3*ux.MAX_ATTEMPTS)
         self.assertGreaterEqual(ux.APP_LOCKOUT,ux.LOCKOUT)
+    def test_limit_windows_and_durations(self):
+        # Por sesión la ventana es LOCKOUT: 4 fallos y uno más pasado ese tiempo no cierran.
+        s={}
+        for _ in range(ux.MAX_ATTEMPTS-1): ux.authenticate(s,'wrong','developer','operator',NOW)
+        late=NOW+ux.LOCKOUT+timedelta(minutes=1)
+        self.assertFalse(ux.authenticate(s,'wrong','developer','operator',late));self.assertIsNone(ux.lockout_scope(s,late))
+        # Para la app la ventana es APP_LOCKOUT: 14 fallos, uno por minuto, y el 15 cierra.
+        ux._ATTEMPTS.update(failures=[],until=None)
+        for i in range(ux.APP_MAX_ATTEMPTS-1): ux.authenticate({},'wrong','developer','operator',NOW+timedelta(minutes=i))
+        last=NOW+timedelta(minutes=ux.APP_MAX_ATTEMPTS-1)
+        self.assertIsNone(ux.lockout_scope({},last))
+        ux.authenticate({},'wrong','developer','operator',last)
+        self.assertEqual(ux.lockout_scope({},last),'app')
+        # Y dura APP_LOCKOUT, no LOCKOUT.
+        self.assertEqual(ux.lockout_scope({},last+ux.LOCKOUT+timedelta(seconds=1)),'app')
+        self.assertIsNone(ux.lockout_scope({},last+ux.APP_LOCKOUT+timedelta(seconds=1)))
+    def test_counter_from_an_older_version_does_not_break_login(self):
+        # Una sesión viva al actualizar la app puede traer el contador como entero.
+        s={'development_failures':3}
+        self.assertFalse(ux.authenticate(s,'wrong','developer','operator',NOW));self.assertEqual(s['development_failures'],[NOW])
+        self.assertTrue(ux.authenticate({'development_failures':3},'developer','developer','operator',NOW))
     def test_old_failures_expire(self):
         # Cuatro errores de dedo un día y uno al siguiente no bloquean a quien sí la sabe.
         s={}
@@ -135,6 +156,33 @@ class ActualUIFunctions(unittest.TestCase):
         ux.authenticate(s,'developer','developer','operator',NOW);gate()
         ux.lock(s)
         with self.assertRaises(Stop): gate()
+    def test_development_messages_and_who_stays_inside(self):
+        from unittest.mock import MagicMock
+        class Stop(Exception): pass
+        ux._ATTEMPTS.update(failures=[],until=None)
+        try:
+            st=MagicMock();st.stop.side_effect=Stop;st.form_submit_button.return_value=True;st.button.return_value=False;st.text_input.return_value='wrong'
+            ns={'S':{'expert_access':True,'main_nav':'Desarrollo'},'ux':ux,'st':st,'now':lambda:NOW,
+                'secret':lambda k:{'DEVELOPMENT_PASSWORD':'developer','APP_PASSWORD':'operator'}[k]}
+            gate=self.function('require_development',ns)
+            for _ in range(ux.MAX_ATTEMPTS-1):
+                with self.assertRaises(Stop): gate()
+            self.assertEqual(st.error.call_args[0][0],'Contraseña incorrecta.')
+            with self.assertRaises(Stop): gate()
+            message=st.error.call_args[0][0]
+            self.assertIn('en esta sesión',message);self.assertIn(f'{ux.LOCKOUT.seconds//60} minutos',message)
+            # Cerrada para toda la app: el mensaje lo dice y dice cómo liberarla.
+            ns['S']={'expert_access':True,'main_nav':'Desarrollo'};ux._ATTEMPTS['until']=NOW+ux.APP_LOCKOUT
+            with self.assertRaises(Stop): gate()
+            message=st.error.call_args[0][0]
+            self.assertIn('toda la app',message);self.assertIn('reinicia la app',message);self.assertIn(f'{ux.APP_LOCKOUT.seconds//60} minutos',message)
+            # Quien ya estaba dentro sigue dentro aunque la app esté cerrada.
+            ux._ATTEMPTS.update(until=None);inside={'expert_access':True,'main_nav':'Desarrollo'};ns['S']=inside
+            self.assertTrue(ux.authenticate(inside,'developer','developer','operator',NOW))
+            ux._ATTEMPTS['until']=NOW+ux.APP_LOCKOUT
+            self.assertIsNone(gate())
+        finally:
+            ux._ATTEMPTS.update(failures=[],until=None)
     def test_check_connections_calls_real_read_paths_independently(self):
         from unittest.mock import Mock, MagicMock
         s={'expert_approval':('old','operator')};toast=Mock(); locations=Mock(side_effect=RuntimeError('simulated Toast failure')); calendar=Mock();ui=Mock()

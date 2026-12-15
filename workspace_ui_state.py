@@ -50,7 +50,9 @@ def locked_out(state,now,attempts=None):
 
 
 def _recent(times,now,window):
-    return [t for t in times or [] if now-t<window]
+    # Una sesión viva puede traer otro formato de una versión anterior (un entero): se ignora.
+    if not isinstance(times,list): return []
+    return [t for t in times if isinstance(t,datetime) and now-t<window]
 
 
 def authenticate(state, value, password, app_password, now, attempts=None):
