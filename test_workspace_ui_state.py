@@ -31,32 +31,47 @@ class DevelopmentAccess(unittest.TestCase):
     def test_lockout_after_repeated_failures(self):
         s={}
         for _ in range(ux.MAX_ATTEMPTS): self.assertFalse(ux.authenticate(s,'wrong','developer','operator',NOW))
-        self.assertTrue(ux.locked_out(s,NOW))
+        self.assertEqual(ux.lockout_scope(s,NOW),'sesion')
         # Ni la contraseña correcta entra mientras dura la espera; después sí.
         self.assertFalse(ux.authenticate(s,'developer','developer','operator',NOW+timedelta(minutes=1)))
         self.assertTrue(ux.authenticate(s,'developer','developer','operator',NOW+ux.LOCKOUT+timedelta(seconds=1)))
-        self.assertFalse(ux.locked_out(s,NOW+ux.LOCKOUT+timedelta(seconds=1)));self.assertEqual(ux._ATTEMPTS['failures'],[])
-    def test_lockout_survives_logout_reload_and_other_sessions(self):
-        # Cerrar sesión hace S.clear() y recargar abre otra sesión: ninguna de las dos
-        # debe dar otros 5 intentos.
+        self.assertFalse(ux.locked_out(s,NOW+ux.LOCKOUT+timedelta(seconds=1)));self.assertNotIn('development_failures',s)
+    def test_one_session_mistakes_do_not_close_development_for_others(self):
+        # Un error de dedo (o varios) solo cierra la sesión de quien se equivoca.
         s={}
         for _ in range(ux.MAX_ATTEMPTS): ux.authenticate(s,'wrong','developer','operator',NOW)
-        s.clear(); other={}
-        self.assertTrue(ux.locked_out(s,NOW));self.assertTrue(ux.locked_out(other,NOW))
-        self.assertFalse(ux.authenticate(other,'developer','developer','operator',NOW+timedelta(minutes=1)))
-        # Los intentos de varias sesiones suman al mismo límite.
-        ux._ATTEMPTS.update(failures=[],until=None)
-        for i in range(ux.MAX_ATTEMPTS): ux.authenticate({},'wrong','developer','operator',NOW+timedelta(seconds=i))
-        self.assertTrue(ux.locked_out({},NOW+timedelta(seconds=ux.MAX_ATTEMPTS)))
+        other={}
+        self.assertTrue(ux.locked_out(s,NOW));self.assertIsNone(ux.lockout_scope(other,NOW))
+        self.assertTrue(ux.authenticate(other,'developer','developer','operator',NOW))
+        # Mientras su sesión espera, sus intentos no cuentan para el límite de la app.
+        for _ in range(50): ux.authenticate(s,'wrong','developer','operator',NOW+timedelta(minutes=1))
+        self.assertEqual(len(ux._ATTEMPTS['failures']),ux.MAX_ATTEMPTS);self.assertIsNone(ux._ATTEMPTS['until'])
+    def test_many_failures_across_sessions_close_development_for_the_app(self):
+        # Recargar o Cerrar sesión da otra sesión, pero los fallos suman al límite de la app.
+        for i in range(ux.APP_MAX_ATTEMPTS):
+            self.assertFalse(ux.authenticate({},'wrong','developer','operator',NOW+timedelta(seconds=i)))
+        later=NOW+timedelta(seconds=ux.APP_MAX_ATTEMPTS)
+        self.assertEqual(ux.lockout_scope({},later),'app')
+        self.assertFalse(ux.authenticate({},'developer','developer','operator',later))
+        # Quien ya estaba dentro sigue dentro, y al vencer la espera se puede entrar.
+        inside={};ux._ATTEMPTS.update(failures=[],until=None)
+        self.assertTrue(ux.authenticate(inside,'developer','developer','operator',NOW))
+        for i in range(ux.APP_MAX_ATTEMPTS): ux.authenticate({},'wrong','developer','operator',NOW+timedelta(seconds=i))
+        self.assertTrue(ux.unlocked(inside,'developer',later))
+        self.assertTrue(ux.authenticate({},'developer','developer','operator',later+ux.APP_LOCKOUT))
+    def test_app_limit_is_high_enough_for_mistakes(self):
+        # Una sesión que se equivoca y espera no cierra la app antes de 15 fallos.
+        self.assertGreaterEqual(ux.APP_MAX_ATTEMPTS,3*ux.MAX_ATTEMPTS)
+        self.assertGreaterEqual(ux.APP_LOCKOUT,ux.LOCKOUT)
     def test_old_failures_expire(self):
         # Cuatro errores de dedo un día y uno al siguiente no bloquean a quien sí la sabe.
         s={}
         for _ in range(ux.MAX_ATTEMPTS-1): ux.authenticate(s,'wrong','developer','operator',NOW)
         later=NOW+timedelta(days=1)
         self.assertFalse(ux.authenticate(s,'wrong','developer','operator',later))
-        self.assertFalse(ux.locked_out(s,later))
+        self.assertFalse(ux.locked_out(s,later));self.assertEqual(ux._ATTEMPTS['failures'],[later])
         self.assertTrue(ux.authenticate(s,'developer','developer','operator',later))
-    def test_success_clears_previous_failures(self):
+    def test_success_clears_session_failures(self):
         s={}
         for _ in range(ux.MAX_ATTEMPTS-1): ux.authenticate(s,'wrong','developer','operator',NOW)
         self.assertTrue(ux.authenticate(s,'developer','developer','operator',NOW))

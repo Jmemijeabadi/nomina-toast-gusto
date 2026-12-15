@@ -457,7 +457,8 @@ def require_development():
         value=st.text_input('Contraseña de Desarrollo',type='password')
         if st.form_submit_button('Entrar a Desarrollo',type='primary'):
             if ux.authenticate(S,value,password,secret('APP_PASSWORD'),now()): st.rerun()
-            elif ux.locked_out(S,now()): st.error('Demasiados intentos. Espera unos minutos antes de volver a intentar.')
+            elif ux.lockout_scope(S,now())=='app': st.error(f'Desarrollo quedó cerrado {ux.APP_LOCKOUT.seconds//60} minutos para toda la app por demasiados intentos fallidos. Si no fuiste tú, reinicia la app en Streamlit y cambia DEVELOPMENT_PASSWORD en los Secrets.')
+            elif ux.locked_out(S,now()): st.error(f'Demasiados intentos en esta sesión. Espera {ux.LOCKOUT.seconds//60} minutos antes de volver a intentar.')
             else: st.error('Contraseña incorrecta.')
     st.stop()
 

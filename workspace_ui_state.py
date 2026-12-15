@@ -1,5 +1,5 @@
-"""UI helpers on session state, plus the app-wide limit of Desarrollo password attempts.
-No external writes or payroll calculations."""
+"""UI helpers on session state, plus the per-session and app-wide limits of Desarrollo
+password attempts. No external writes or payroll calculations."""
 from datetime import datetime, timedelta
 import hashlib
 import hmac
@@ -7,12 +7,19 @@ import threading
 
 DEV_TTL=timedelta(minutes=30)
 CONNECTION_TTL=timedelta(minutes=15)
-# Intentos fallidos de la contraseña de Desarrollo antes de esperar LOCKOUT. Se cuentan
-# para toda la app (todas las sesiones del proceso), no por sesión: recargar la página o
-# Cerrar sesión no los borra. Solo cuentan los fallos de los últimos LOCKOUT; reiniciar la
-# app en Streamlit los borra.
+# Contraseña de Desarrollo, dos límites:
+# - Por sesión: MAX_ATTEMPTS fallos dentro de LOCKOUT cierran esa sesión durante LOCKOUT.
+#   Un error de dedo solo afecta a quien lo comete.
+# - Para toda la app (todas las sesiones del proceso): APP_MAX_ATTEMPTS fallos dentro de
+#   APP_LOCKOUT cierran Desarrollo a todos durante APP_LOCKOUT. Frena a quien prueba
+#   contraseñas recargando la página o abriendo sesiones. Cualquier tope común se puede
+#   forzar a propósito; por eso es alto, el aviso lo dice y reiniciar la app lo libera.
+#   La defensa de fondo es una contraseña larga.
+# Las sesiones que ya entraron a Desarrollo no se cierran por ninguno de los dos.
 MAX_ATTEMPTS=5
 LOCKOUT=timedelta(minutes=5)
+APP_MAX_ATTEMPTS=15
+APP_LOCKOUT=timedelta(minutes=15)
 _ATTEMPTS={'failures':[],'until':None}
 _ATTEMPTS_LOCK=threading.Lock()
 
@@ -29,10 +36,21 @@ def lock(state):
         state.pop(k,None)
 
 
+def lockout_scope(state,now,attempts=None):
+    """'app' si Desarrollo está cerrado para todos, 'sesion' si solo para esta sesión, None si no."""
+    shared=(_ATTEMPTS if attempts is None else attempts).get('until')
+    if shared and now<shared: return 'app'
+    until=state.get('development_lockout_until')
+    if until and now<until: return 'sesion'
+    return None
+
+
 def locked_out(state,now,attempts=None):
-    # state queda por compatibilidad: el bloqueo vive en attempts (por omisión, el de la app).
-    until=(_ATTEMPTS if attempts is None else attempts).get('until')
-    return bool(until and now<until)
+    return lockout_scope(state,now,attempts) is not None
+
+
+def _recent(times,now,window):
+    return [t for t in times or [] if now-t<window]
 
 
 def authenticate(state, value, password, app_password, now, attempts=None):
@@ -42,12 +60,17 @@ def authenticate(state, value, password, app_password, now, attempts=None):
         if locked_out(state,now,attempts):
             return False
         if not valid_password(password, app_password) or not hmac.compare_digest(value.encode(),password.encode()):
-            recent=[t for t in attempts.get('failures',[]) if now-t<LOCKOUT]+[now]
-            if len(recent)>=MAX_ATTEMPTS:
-                attempts['until']=now+LOCKOUT; recent=[]
-            attempts['failures']=recent
+            mine=_recent(state.get('development_failures'),now,LOCKOUT)+[now]
+            if len(mine)>=MAX_ATTEMPTS:
+                state['development_lockout_until']=now+LOCKOUT; mine=[]
+            state['development_failures']=mine
+            shared=_recent(attempts.get('failures'),now,APP_LOCKOUT)+[now]
+            if len(shared)>=APP_MAX_ATTEMPTS:
+                attempts['until']=now+APP_LOCKOUT; shared=[]
+            attempts['failures']=shared
             return False
-        attempts['failures']=[]
+    # Los fallos de la app no se borran al acertar: vencen solos tras APP_LOCKOUT.
+    state.pop('development_failures',None); state.pop('development_lockout_until',None)
     state['development_auth']=hashlib.sha256(password.encode()).digest()
     state['development_until']=now+DEV_TTL
     return True
