@@ -64,6 +64,22 @@ class TestReconciliation(unittest.TestCase):
         self.assertTrue(all(r['Estado']!='OK' for r in rows));self.assertEqual(len(missing),1)
     def test_name_mismatch_on_shift(self):
         self.assertNotEqual(shift_rates([{**SHIFT,'last_name':'Other'}],[E],[ROW])[0]['Estado'],'OK')
+    def test_missing_toast_rate_still_checks_gusto_compensation(self):
+        # Toast con tarifa 0, negativa o inválida (no asalariado) y puesto anual en Gusto:
+        # el estado de Gusto no se esconde detrás de 'Tarifa Toast ausente'.
+        e=deepcopy(E);e['jobs'][0]['payment_unit']='Year'
+        for rate in (0,-5,'abc',None):
+            r=shift_rates([{**SHIFT,'rate':rate}],[e],[ROW])[0]
+            self.assertEqual(r['Estado'],'Puesto no horario o unidad no verificable',rate);self.assertIsNone(r['Tarifa Gusto'])
+        e=deepcopy(E);e['jobs'][0]['current_compensation_uuid']=None
+        self.assertEqual(shift_rates([{**SHIFT,'rate':0}],[e],[ROW])[0]['Estado'],'Compensación vigente no verificable')
+        # Puesto por hora: sigue el aviso de Toast, ahora con la tarifa de Gusto a la vista.
+        r=shift_rates([{**SHIFT,'rate':0}],[E],[ROW])[0]
+        self.assertEqual(r['Estado'],'Tarifa Toast ausente / no positiva: revisar')
+        self.assertEqual(r['Tarifa Gusto'],'20.00');self.assertIsNone(r['Diferencia USD/h']);self.assertIsNone(r['Tarifa Toast'])
+        # La falta de historial no reemplaza el aviso de Toast.
+        r=shift_rates([{**SHIFT,'rate':0,'date':'2026-10-02'}],[E],[ROW])[0]
+        self.assertEqual(r['Estado'],'Tarifa Toast ausente / no positiva: revisar');self.assertIsNone(r['Tarifa Gusto'])
     def test_pending_and_open(self):
         for patch in ({'pending':True},{'excluded':True},{'open':True},{'gusto_title':''},{'rate':None},{'rate':0}):
             self.assertNotEqual(shift_rates([{**SHIFT,**patch}],[E],[ROW])[0]['Estado'],'OK')

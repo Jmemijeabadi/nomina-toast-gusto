@@ -36,6 +36,17 @@ class SalarioMinimo(unittest.TestCase):
         self.assertEqual((low, missing), ([], [(BO, 2028)]))
         self.assertEqual(sm.revisar(result('otra-llc', shift()))[1], [('otra-llc', 2026)])
 
+    def test_shift_without_toast_rate_is_compared_with_gusto(self):
+        # Toast con tarifa 0 (no asalariado): la auditoría ya trae la tarifa de Gusto y se compara.
+        from copy import deepcopy
+        from gusto_reconcile import shift_rates
+        from test_gusto_reconcile import E, SHIFT, ROW
+        e = deepcopy(E); e['jobs'][0]['rate'] = '15.00'; e['jobs'][0]['compensations'][0]['rate'] = '15.00'
+        rows = shift_rates([{**SHIFT, 'rate': 0, 'date': '2026-12-01'}], [e], [ROW])
+        self.assertEqual(rows[0]['Estado'], 'Tarifa Toast ausente / no positiva: revisar')
+        low, missing = sm.revisar(result(GL, *rows))
+        self.assertEqual(([(r['Tarifa Gusto'], r['Mínimo']) for r in low], missing), ([('15.00', '17.75')], []))
+
     def test_salaried_zero_hours_and_unknown_rates_are_skipped(self):
         rows = (shift(Salaried=True, **{'Tarifa Gusto': '5'}), shift(**{'Horas del turno': 0, 'Tarifa Gusto': '5'}),
                 shift(**{'Tarifa Gusto': None}), shift(Fecha=None), shift(**{'Tarifa Gusto': 'abc'}))

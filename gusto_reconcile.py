@@ -115,6 +115,12 @@ def job_catalog(records, mapping, location, roster, normalize):
     return rows
 
 
+# Estados de rate_for_day en los que la compensación de Gusto no se puede usar para un
+# turno por hora. 'Turno anterior a tarifa vigente' no está: es falta de historial.
+UNVERIFIABLE_GUSTO = frozenset({'Compensación vigente no verificable', 'Fecha de vigencia no verificable',
+                                'Puesto no horario o unidad no verificable', 'Tarifa Gusto no verificable'})
+
+
 def rate_for_day(job, day):
     """Use current compensation only when its effective date covers the shift.
     List endpoint may omit history; never extrapolate before the effective date.
@@ -160,6 +166,13 @@ def shift_rates(shifts, roster, template):
             status = 'Turno abierto: revisar'
         elif actual is None:
             status = 'Tarifa Toast ausente / no positiva: revisar'
+            # Las horas van igual al puesto de Gusto: se revisa su compensación aunque Toast
+            # no traiga tarifa, para que un puesto que no es por hora o cuya compensación no
+            # se puede verificar no quede escondido detrás de este aviso. Si Gusto sí tiene
+            # tarifa, se muestra (y la revisión de salario mínimo la puede comparar).
+            expected, gusto_status = rate_for_day(jobs[(r['employee_uuid'],r['job_uuid'])], s['date'])
+            if expected is None and gusto_status in UNVERIFIABLE_GUSTO:
+                status = gusto_status
         else:
             expected, status = rate_for_day(jobs[(r['employee_uuid'],r['job_uuid'])], s['date'])
             if expected is not None:

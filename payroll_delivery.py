@@ -7,6 +7,7 @@ from io import StringIO, BytesIO
 import csv
 import zipfile
 import gusto_export as ge
+import gusto_reconcile
 import salario_minimo
 from gusto_sync import title
 
@@ -14,10 +15,9 @@ POLICY = 'csv_completo_v2'
 TIP_FIELDS = ('cash', 'non_cash', 'gratuity')
 # Estados de gusto_reconcile.rate_for_day que no son una diferencia de tarifa sino que
 # no se sabe si Gusto pagará esas horas por hora. Bloquean (salvo turnos de asalariados,
-# como en el control anterior). 'Diferencia salarial', 'Turno anterior a tarifa vigente'
-# y 'Tarifa Toast ausente' siguen siendo avisos.
-UNVERIFIABLE_RATE = frozenset({'Puesto no horario o unidad no verificable', 'Compensación vigente no verificable',
-                               'Fecha de vigencia no verificable', 'Tarifa Gusto no verificable'})
+# como en el control anterior), también cuando Toast no trae tarifa. 'Diferencia salarial',
+# 'Turno anterior a tarifa vigente' y 'Tarifa Toast ausente' siguen siendo avisos.
+UNVERIFIABLE_RATE = gusto_reconcile.UNVERIFIABLE_GUSTO
 HOUR_FIELDS = ('regular', 'overtime', 'doble')
 STATUSES = {'csv','identidad_pendiente','sin_destino','cuenta_no_persona'}
 ZERO = Decimal(0)
