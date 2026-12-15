@@ -18,6 +18,7 @@ import gusto_audit_v7 as av
 import gusto_export as ge
 import toast_payroll as tp
 import payroll_workspace as w
+import gusto_history as gh
 from gusto_debug import Aliases, report as debug_report
 
 st.set_page_config(page_title='Nómina · Tacos El Franc',page_icon='💳',layout='wide',initial_sidebar_state='expanded')
@@ -167,7 +168,7 @@ def person_panel(c,g,found,actor,allow_correction=False):
 
 if not gs.configured(): st.error('La conexión de Gusto no está configurada. Contacta al administrador.'); st.stop()
 if S.get('expert_identity')!=gs.connection_identity():
-    invalidate(); S.pop('expert_calendars',None); S.pop('expert_locations',None); S['mapping_analysis_v6']={}; S['expert_identity']=gs.connection_identity(); S.pop('expert_tip_inputs',None)
+    invalidate(); S.pop('expert_calendars',None); S.pop('expert_locations',None); S['mapping_analysis_v6']={}; S['expert_identity']=gs.connection_identity(); S.pop('expert_tip_inputs',None); S.pop('expert_historical_detail',None)
 notice=S.pop('mapping_notice_v5',None)
 if notice: st.success('Correspondencia guardada y verificada. Los pendientes se actualizaron.')
 # One persistent navigation surface; only the selected screen is rendered.
@@ -221,11 +222,36 @@ if page=='Historial':
     st.subheader('Periodos en Gusto'); st.caption('Estado consultado en Gusto. No es un registro de aprobaciones locales.')
     if st.button('Actualizar historial'): refresh_calendar(); st.rerun()
     st.dataframe([{'Periodo':f'{a:%d/%m/%Y} – {b:%d/%m/%Y}','Empresa':LABEL[c],'Estado':{'pending':'Pendiente','processed':'Procesada','unknown':'No identificado'}[v['state']],'Cheque':v['check']} for (a,b) in options for c,v in w.period_state(cal,(a,b)).items()],hide_index=True)
+    processed=[p for p in options if all(v['state']=='processed' for v in w.period_state(cal,p).values())]
+    if processed:
+        st.divider(); st.subheader('Detalle de una nómina procesada')
+        st.caption('Consulta de solo lectura. No prepara, modifica ni vuelve a pagar una nómina.')
+        historical=st.selectbox('Periodo histórico',processed,format_func=lambda p:f'{p[0]:%d/%m/%Y} – {p[1]:%d/%m/%Y}',key='expert_history_period')
+        if st.button('Consultar detalle en Gusto',type='primary'):
+            S.pop('expert_historical_detail',None)
+            try:
+                with st.spinner('Verificando y consultando ambas empresas…'):
+                    failures=refresh_calendar()
+                    if failures: raise RuntimeError('Calendario incompleto')
+                    hs=w.period_state(S['expert_calendars'],historical)
+                    a=Aliases(ui.alias_key()); result={}
+                    for c in C: result[c]=gh.read_processed(gs.client(c),historical,hs[c],c,a)
+                    S['expert_historical_detail']={'identity':gs.connection_identity(),'period':historical,'data':result}
+            except Exception as e: error('historical_payroll',e)
+        cached=S.get('expert_historical_detail',{})
+        if cached.get('period')==historical and cached.get('identity')==gs.connection_identity():
+            result=cached['data']
+            for c in C:
+                st.write(f"**{LABEL[c]}** · {result[c]['employee_count']} registros de compensación")
+                st.dataframe(pd.DataFrame(result[c]['concepts']),hide_index=True)
+            st.warning('Evidencia histórica recibida. La integridad de la paginación y la conciliación financiera todavía requieren validación; no es una nómina certificada.')
+            st.download_button('Descargar detalle histórico (JSON)',json.dumps({'schema':'toast-gusto-history/1','period':list(map(str,historical)), 'companies':result},ensure_ascii=False,indent=2),f'historico_gusto_{historical[0]}_{historical[1]}.json',mime='application/json')
+            st.caption('Descarga también el diagnóstico del mismo periodo sin cerrar sesión para conservar los mismos identificadores anonimizados. No contiene nombres, datos bancarios ni credenciales.')
     st.stop()
 if not options: st.warning('No hay periodos cerrados identificados. Actualiza el calendario en Configuración.'); st.stop()
 pending=[p for p in options if w.pending_period(w.period_state(cal,p))]
 preferred=(pending or options)[0]
-if S.get('expert_period') not in options: S['expert_period']=preferred
+if S.get('expert_period') not in options: S['expert_period']=S.get('expert_selected_period') if S.get('expert_selected_period') in options else preferred
 pcol,acol=st.columns([3,1],vertical_alignment='bottom')
 with pcol: period=st.selectbox('Periodo de pago',options,format_func=lambda p:f'{p[0]:%d/%m/%Y} – {p[1]:%d/%m/%Y}'+(' · pendiente' if p in pending else ' · histórico / verificar'),key='expert_period')
 if S.get('expert_selected_period')!=period:

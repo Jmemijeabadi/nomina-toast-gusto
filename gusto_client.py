@@ -171,20 +171,30 @@ class GustoClient:
             raise GustoError('Formato inesperado de nómina.')
         return data
 
-    def employees(self):
-        data = self._run('employee', 'list', '--all')
+    def employees(self, *, include_identity_hints=False, status='active'):
+        if status not in ('active','all'): raise GustoError('Filtro de empleados inválido.')
+        data = self._run('employee', 'list', '--all', *(['--status','all'] if status=='all' else []))
         if not isinstance(data, dict) or not isinstance(data.get('employees'), list):
             raise GustoError('Formato inesperado del listado de empleados.')
-        if not isinstance(data.get('summary'), dict) or data['summary'].get('filter_applied') != 'active' or data['summary'].get('active') != len(data['employees']):
+        if not isinstance(data.get('summary'), dict) or data['summary'].get('filter_applied') != status or data['summary'].get('total' if status=='all' else 'active') != len(data['employees']):
             raise GustoError('Listado de empleados incompleto.')
+        if status=='all':
+            buckets={'active':0,'onboarding':0,'terminated':0}
+            for e in data['employees']:
+                k='terminated' if e.get('terminated') is True else 'active' if e.get('onboarding_status')=='onboarding_completed' else 'onboarding'
+                buckets[k]+=1
+            if any(data['summary'].get(k)!=v for k,v in buckets.items()):
+                raise GustoError('Conteos del catálogo histórico de Gusto no coinciden.')
         if any(uuid(e.get('company_uuid')) != self.company_uuid for e in data['employees']):
             raise GustoError('La respuesta contiene empleados de otra empresa.')
         if len({uuid(e.get('uuid')) for e in data['employees']}) != len(data['employees']):
             raise GustoError('Empleados duplicados en la respuesta.')
         # No conservar SSN, DOB, datos bancarios, retenciones u otros campos ajenos.
-        return [{**{k:e.get(k) for k in ('uuid','company_uuid','employee_code','first_name','last_name','terminated','onboarding_status')},
-                 'jobs': [{k:j.get(k) for k in ('uuid','title','rate','payment_unit','primary','current_compensation_uuid')}
-                          for j in e.get('jobs', [])]} for e in data['employees']]
+        return [{**{k:e.get(k) for k in ('uuid','company_uuid','employee_code','first_name','last_name','terminated','onboarding_status','preferred_first_name') + (('email','work_email') if include_identity_hints else ())},
+                 'jobs': [{**{k:j.get(k) for k in ('uuid','title','rate','payment_unit','primary','current_compensation_uuid')},
+                           'compensations': [{k:c.get(k) for k in ('uuid','effective_date','rate','payment_unit')}
+                                             for c in (j.get('compensations') or [])]}
+                          for j in (e.get('jobs') or [])]} for e in data['employees']]
 
     def jobs(self, employee_uuid):
         data = self._run('api', 'request', 'GET', f'/v1/employees/{uuid(employee_uuid)}/jobs', company=False)
