@@ -86,3 +86,11 @@ Esta sección reemplaza las instrucciones de captura manual de Plaza Bonita de l
 4. Aprobar únicamente sin bloqueos; descargar dos CSV. Importar en la empresa y periodo correspondientes y comprobar aceptación del formato y los importes antes de ajustar. Tany revisa y ejecuta Run en Gusto. La aplicación no procesa pagos.
 
 La entrega local no certifica aceptación real de Smart Import: las pruebas son offline con plantillas existentes y empleados sintéticos. Es necesaria una prueba de aceptación de importación por el operador; no hay acceso directo al Gusto de producción desde el entorno de desarrollo. El periodo 2026-11-28 a 2026-12-11 ya estaba procesado en el último diagnóstico y no debe reimportarse.
+
+### RC3 — revisión guiada (solo interfaz)
+
+- Sigue utilizando `app_expert.py`, los Secrets, los reportes y los mapeos existentes.
+- En Incidencias, escribe una vez el nombre del operador. La cola prioriza identidades (primero las coincidencias recomendadas), luego puestos, marcajes, tarifas y demás controles. Selecciona la persona correcta y guarda. La recomendación es únicamente una sugerencia: requiere confirmación explícita; no se modifica ningún vínculo automáticamente.
+- Si un candidato tiene un puesto sin nombre, código duplicado, vínculo ocupado u otro problema de catálogo, se muestra el motivo. Corrige el sistema de origen y vuelve a Analizar periodo. Si no puedes resolver un registro, revisa el siguiente: el registro queda pendiente y no se elimina ningún bloqueo.
+- En Revisar y exportar, los detalles técnicos de bloqueo quedan en un desplegable; las partidas de Tips Manager sin destino muestran instrucciones. Los controles de exportación y los CSV de ambas empresas son exactamente los de RC3.
+- La validación local cubre la lógica de cola, recomendaciones, ambigüedad, catálogos y regresión del motor. Falta prueba visual y operativa en Streamlit desplegado; no se realizaron cambios en Gusto/Neon.
