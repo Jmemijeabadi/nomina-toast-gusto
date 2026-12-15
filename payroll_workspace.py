@@ -1,11 +1,12 @@
 """Payroll workbench policy. Independent of Streamlit, no external writes."""
 from datetime import date, timedelta
 from collections import defaultdict
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from io import BytesIO, StringIO
 import csv
 import re
+import math
 import gusto_export as ge
 import gusto_audit_v7 as audit
 import gusto_dashboard as dash
@@ -67,24 +68,48 @@ def report(name, raw, period, company, names_by_company, manually_verified=False
     """Never silently accept a wrong date or a clearly crossed report."""
     if report_range(name)!=period: raise ValueError('El nombre del reporte no confirma el periodo seleccionado. Descárgalo nuevamente desde Toast con las fechas correctas.')
     # The old parser accepts invalid currency strings as zero. Reject those here.
-    reader=csv.DictReader(StringIO(raw.decode('utf-8-sig')))
+    reader=csv.DictReader(StringIO(raw.decode('utf-8-sig')), strict=True)
     numeric=('Hours worked','Cash tips after pooling','Non-cash tips after pooling','Cash gratuity after pooling','Non-cash gratuity after pooling','Tips and gratuity after pooling')
-    if not reader.fieldnames or not set(numeric).issubset(reader.fieldnames): raise ValueError('El reporte no tiene el formato EmployeeTipTotals.')
+    required={'Employee','Job',*numeric}
+    if not reader.fieldnames or not required.issubset(reader.fieldnames) or len(set(reader.fieldnames))!=len(reader.fieldnames):
+        raise ValueError('El reporte no tiene encabezados únicos del formato EmployeeTipTotals.')
+    count=0
     for n,row in enumerate(reader,2):
+        count+=1
+        if None in row or any(v is None for v in row.values()):
+            raise ValueError(f'Fila incompleta o con columnas sobrantes: {n}.')
+        values=[]
         for k in numeric:
-            val=(row.get(k) or '').strip()
-            if val and not re.fullmatch(r'[-+]?\$?(?:\d+(?:,\d{3})*|\d*)(?:\.\d+)?',val): raise ValueError(f'Importe inválido en la fila {n}. Descarga nuevamente el reporte.')
-        try:
-            parts=sum(Decimal((row.get(k) or '0').replace('$','').replace(',','').strip() or '0') for k in numeric[1:5])
-            reported=Decimal((row.get(numeric[-1]) or '0').replace('$','').replace(',','').strip() or '0')
-        except Exception: raise ValueError(f'Importe inválido en la fila {n}.') from None
-        if abs(parts-reported)>Decimal('0.05'): raise ValueError(f'Las propinas y cargos no cuadran en la fila {n}.')
+            val=row[k].strip()
+            if val and not re.fullmatch(r'[-+]?\$?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?',val):
+                raise ValueError(f'Importe inválido en la fila {n}. Descarga nuevamente el reporte.')
+            try:
+                x=Decimal(val.replace('$','').replace(',','') or '0')
+                if not x.is_finite() or not math.isfinite(float(x)): raise ValueError()
+            except (InvalidOperation, ValueError, OverflowError):
+                raise ValueError(f'Importe inválido en la fila {n}.') from None
+            values.append(x)
+        if values[0]<0: raise ValueError(f'Horas negativas en la fila {n}.')
+        if abs(sum(values[1:5])-values[-1])>Decimal('0.05'):
+            raise ValueError(f'Las propinas y cargos no cuadran en la fila {n}.')
+    if not count: raise ValueError('Reporte sin registros. Verifica la sucursal y el periodo en Toast; no se interpreta como cero propinas.')
     rows=ge.load_tip_report(BytesIO(raw))
     scores=ge.coincidencia_por_sucursal(rows,names_by_company)
     winner=ge.sucursal_mas_probable(scores)
     if winner and winner!=company: raise ValueError('El contenido parece corresponder a la otra sucursal. Revisa el archivo.')
     if not winner and not manually_verified: raise ValueError('No se pudo reconocer la sucursal por el contenido. Verifica el reporte en Toast y confirma su origen.')
-    return {'rows':rows,'digest':sha256(raw).hexdigest(),'total':sum(Decimal(str(r[k])) for r in rows for k in ('cash','non_cash','gratuity')),'manual_origin':not bool(winner)}
+    return {'rows':rows,'digest':sha256(raw).hexdigest(),'content_digest':report_content_digest(rows),'total':sum(Decimal(str(r[k])) for r in rows for k in ('cash','non_cash','gratuity')),'manual_origin':not bool(winner)}
+
+
+def report_content_digest(rows):
+    # Ignore row order, filename, BOM and line endings. Preserve multiplicity.
+    return fingerprint(sorted((ge.norm(r['employee']),ge.norm(r['job']),
+        *(str(Decimal(str(r[k])).normalize()) for k in ('hours','cash','non_cash','gratuity'))) for r in rows))
+
+
+def duplicate_reports(reports):
+    return (len({r['digest'] for r in reports.values()})!=len(reports) or
+            len({r.get('content_digest',r['digest']) for r in reports.values()})!=len(reports))
 
 
 def case_people(summary):
@@ -97,8 +122,9 @@ def case_people(summary):
 
 def content_signature(result):
     """Compare outputs and audit evidence, ignoring retrieval timestamps."""
-    keys=('tips_a_mano_por_renglon','held_back','hours_excluded','descansos_sin_clasificar','explicaciones_incompletas','horas_de_toast','reparto_distinto','gusto_shift_snapshot')
+    keys=('tips_a_mano_por_renglon','held_back','hours_excluded','descansos_sin_clasificar','explicaciones_incompletas','horas_de_toast','reparto_distinto','gusto_shift_snapshot','avisos','warnings','revisar','problems','turnos_tocados_despues_del_cierre','excluidos_con_horas','tips_held','tips_no_persona','companias_sin_procesar')
     evidence={k:result.get(k) for k in keys}
+    evidence['mapping']={k:result.get('mapping_v4',{}).get(k) for k in ('revisions','templates','issues','cross','identity')}
     audits={c:{k:r.get(k) for k in ('salary','reports','missing','error')} for c,r in result.get('gusto_run_audit',{}).items()}
     return fingerprint([{c:sha256(ge.csv_de_gusto(rows).encode()).hexdigest() for c,rows in result.get('by_company',{}).items()},balance(result),evidence,audits])
 
@@ -112,9 +138,60 @@ def balance(result):
             'Primas de descanso (h)':(result.get('premium_reported',0),result.get('premium_placed',0),result.get('premium_held',0),0)}
 
 
+def output_reasons(result):
+    """Verify the actual serialized files and manual capture detail, independently of totals."""
+    from gusto_sync import title
+    errors=[]; totals=dict(hours_placed=Decimal(0),premium_placed=Decimal(0),tips_placed=Decimal(0),tips_a_mano=Decimal(0))
+    hours=('regular_hours','overtime_hours','double_overtime_hours')
+    seen=set(); manual_seen=set()
+    def number(v,nonnegative=False):
+        n=Decimal(str(v if v not in (None,'') else 0))
+        if not n.is_finite() or (nonnegative and n<0): raise ValueError()
+        return n
+    try:
+        for c,rows in result.get('by_company',{}).items():
+            actual=list(csv.DictReader(StringIO(ge.csv_de_gusto(rows))))
+            if not actual: errors.append(f'{LABEL.get(c,c)}: archivo sin filas de empleados.')
+            for r in actual:
+                k=(c,r['gusto_employee_id'].strip(),title(r['title']))
+                if not all(k) or k in seen: errors.append(f'{LABEL.get(c,c)}: destino de empleado/puesto vacío o duplicado en CSV.')
+                seen.add(k)
+                totals['hours_placed']+=sum(number(r[x],True) for x in hours)
+                totals['premium_placed']+=number(r[ge.MEAL_PREMIUM_COLUMN],True)
+                money=sum(number(r[x]) for x in ge.COLUMNAS_DE_DINERO_POR_PUESTO)
+                if c in ge.TIPS_A_MANO and any(number(r[x]) for x in ge.COLUMNAS_DE_DINERO_POR_PUESTO):
+                    errors.append(f'{LABEL.get(c,c)}: propinas manuales también incluidas en el CSV.')
+                totals['tips_placed']+=money
+        for r in result.get('tips_a_mano_por_renglon') or []:
+            k=(r['company'],str(r['gusto_employee_id']).strip(),title(r['puesto']))
+            if k not in seen or k in manual_seen or k[0] not in ge.TIPS_A_MANO:
+                errors.append('Captura manual sin destino válido, duplicada o en empresa incorrecta.')
+            manual_seen.add(k)
+            totals['tips_a_mano']+=sum(number(r[x]) for x in ('cheque','efectivo','gratuity'))
+        for k,value in totals.items():
+            if abs(value-number(result.get(k)))>Decimal('0.01'):
+                errors.append(f'El contenido del archivo o detalle manual no coincide con el total declarado ({k}).')
+    except (KeyError,TypeError,ValueError,InvalidOperation,OverflowError):
+        errors.append('Archivo de nómina o captura manual con campos o importes inválidos.')
+    return list(dict.fromkeys(errors))
+
+
+def manual_csv(result):
+    fields=('company','gusto_employee_id','nombre','puesto','cheque','efectivo','gratuity')
+    out=StringIO(); writer=csv.DictWriter(out,fieldnames=fields,extrasaction='ignore'); writer.writeheader()
+    # This file is for human review, not Gusto import. Protect spreadsheet formulas.
+    def safe(v):
+        return "'"+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@','\t','\r')) else v
+    for row in result.get('tips_a_mano_por_renglon') or []:
+        writer.writerow({k:safe(row.get(k,'')) if k in fields[:4] else row.get(k,0) for k in fields})
+    return out.getvalue()
+
+
 def final_reasons(result, expected=COMPANIES):
     if not result: return ['Genera una vista previa.']
-    out=list(result.get('problems') or [])+audit.final_blockers(result,True)
+    out=list(result.get('problems') or [])+audit.final_blockers(result,True)+output_reasons(result)
+    if any(a.get('nivel')=='bloquea' for a in result.get('avisos',[])): out.append('El motor registró un aviso bloqueante.')
+    if any(a.get('tipo')=='semana_sin_confirmar' for a in result.get('avisos',[])): out.append('La semana laboral no está confirmada.')
     if set(result.get('by_company',{}))!=set(expected): out.append('Falta una empresa en la corrida.')
     if result.get('version')!=ge.VERSION_DEL_RESULTADO: out.append('La corrida corresponde a otra versión del motor.')
     if result.get('companias_sin_procesar'): out.append('Hay empresas sin procesar.')
@@ -133,7 +210,15 @@ def release_reasons(*,states, reports, current, result, approved, checks, closed
     if not closed: reasons.append('El periodo no está cerrado.')
     if not pending_period(states): reasons.append('No hay una nómina regular pendiente inequívoca para ambas empresas en Gusto.')
     if set(reports)!=set(COMPANIES): reasons.append('Faltan reportes de propinas válidos.')
-    elif len({v['digest'] for v in reports.values()})!=len(COMPANIES): reasons.append('Los reportes de ambas empresas son idénticos.')
+    elif duplicate_reports(reports): reasons.append('Los reportes de ambas empresas son idénticos.')
+    elif result and all('total' in v for v in reports.values()):
+        try:
+            received=sum(Decimal(str(v['total'])) for v in reports.values())
+            reported=Decimal(str(result['tips_reported']))
+            if not received.is_finite() or not reported.is_finite() or abs(received-reported)>Decimal(str(ge.TOLERANCIA_TIPS)):
+                reasons.append('Los importes de los reportes cargados no coinciden con los procesados.')
+        except (InvalidOperation,KeyError,TypeError,ValueError):
+            reasons.append('No se pudo verificar el total de los reportes cargados.')
     if not current or not fresh: reasons.append('La vista previa o su verificación está vencida; vuelve a calcular o validar.')
     reasons.extend(final_reasons(result))
     if not checks: reasons.append('Falta revisar y confirmar las partidas especiales y el resultado.')
@@ -168,7 +253,7 @@ def validate_saved_reports(inputs, period, names):
             reports[c]=report(item['name'],item['raw'],period,c,names,item['manual'])
         except ValueError as e: errors[c]=str(e)
         except Exception: errors[c]='No se pudo validar el reporte guardado. Cárgalo nuevamente.'
-    if len(reports)==len(COMPANIES) and len({r['digest'] for r in reports.values()})!=len(COMPANIES):
+    if len(reports)==len(COMPANIES) and duplicate_reports(reports):
         errors['duplicate']='Los dos reportes son idénticos. Corrige los archivos antes de calcular.'
     return reports,errors
 

@@ -394,9 +394,10 @@ with st.container(border=True):
     manual=result.get('tips_a_mano_por_renglon') or []; salaried=[s for ss in result.get('gusto_shift_snapshot',{}).values() for s in ss if s.get('salaried')]
     if manual: st.warning('Captura manual en Gusto pendiente. Estos importes no viajan en el CSV.'); st.dataframe(manual,hide_index=True)
     if salaried: st.warning('Hay turnos asalariados: valida clasificación, salario del periodo y posibles primas fuera de la comparación horaria.')
-    if result.get('avisos') or result.get('mapping_v4',{}).get('cross'):
+    if result.get('avisos') or result.get('warnings') or result.get('revisar') or result.get('mapping_v4',{}).get('cross'):
         with st.expander('Avisos y controles adicionales',expanded=True):
-            for a in result.get('avisos',[]): st.write(a.get('texto',''))
+            for message in dict.fromkeys([a.get('texto','') for a in result.get('avisos',[])]+list(result.get('warnings') or [])+list(result.get('revisar') or [])):
+                if message: st.write(message)
             if result.get('mapping_v4',{}).get('cross'): st.warning('Posibles relaciones entre LLCs. Valida jornada y reglas de empleador conjunto con el responsable de nómina.'); st.write(result['mapping_v4']['cross'])
     st.subheader('Aprobar y entregar a Gusto')
     signature=run['sig']; actor=st.text_input('Responsable de revisión',value=S.get('expert_operator_saved',''),key='expert_final_actor')
@@ -424,5 +425,7 @@ with st.container(border=True):
     if not reasons:
         for col,c in zip(st.columns(2),C):
             with col: st.download_button('Descargar '+LABEL[c],ge.csv_de_gusto(result['by_company'][c]),ge.nombre_de_descarga(c,ge.marca_del_periodo(*period),result.get(ge.CLAVE_HORA_DE_LECTURA)),mime='text/csv',type='primary',width='stretch')
+        if manual:
+            st.download_button('Descargar guía de captura manual de propinas (no importar)',w.manual_csv(result),f'captura_manual_{period[0]}_{period[1]}.csv',mime='text/csv',width='stretch')
         st.caption('Importa los archivos en Gusto, registra las partidas manuales, verifica los resultados y aprueba el pago en Gusto. La aprobación local no equivale a pago.')
     else: st.caption('Exportación no disponible: '+ ' · '.join(reasons[:3]))

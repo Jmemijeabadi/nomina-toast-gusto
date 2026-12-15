@@ -14,7 +14,8 @@ CHECK=date(2026,12,4)
 
 def states(): return {c:dict(state='pending',check=CHECK,payroll_id=c) for c in w.COMPANIES}
 def result():
-    return dict(by_company={c:[] for c in w.COMPANIES},version=ge.VERSION_DEL_RESULTADO,
+    return dict(by_company={A:[dict(gusto_employee_id='a',title='Server (Primary)',regular_hours='10')],B:[dict(gusto_employee_id='b',title='Server (Primary)',paycheck_tips='10')]},version=ge.VERSION_DEL_RESULTADO,
+        tips_a_mano_por_renglon=[dict(company=A,gusto_employee_id='a',puesto='Server (Primary)',cheque=10,efectivo=0,gratuity=0)],
         gusto_shift_snapshot={c:[] for c in w.COMPANIES},gusto_run_audit={c:{'salary':[]} for c in w.COMPANIES},
         problems=[],hours_reported=10,hours_placed=10,tips_reported=20,tips_placed=10,tips_a_mano=10)
 def release(**kwargs):

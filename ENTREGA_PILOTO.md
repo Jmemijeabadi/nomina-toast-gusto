@@ -1,0 +1,45 @@
+# Nómina Toast–Gusto | Piloto de entrega
+
+## Alcance congelado
+
+Se mantiene Streamlit, con el menú lateral existente y el flujo Resumen → Incidencias → Propinas → Revisar y exportar. No se desarrolla otro frontend, MCP ni se cambia el motor de nómina. `app_expert.py` es la entrada del piloto; `app.py` permanece como respaldo. No se habilitan escrituras en Gusto producción.
+
+## Instalación
+
+1. Guardar una copia o etiqueta Git de la versión desplegada. Trabajar en una rama privada de prueba. Copiar el contenido de esta carpeta al repositorio, incluyendo `.streamlit/config.toml`, sin sustituir secretos, `.git` ni mapas locales más recientes.
+2. Mantener los Secrets existentes. No volver a autenticar Gusto ni duplicar credenciales OAuth. Evitar ejecutar ambos frontends contra las mismas sesiones al mismo tiempo. El piloto usa los mismos mapeos en Neon: confirmar un vínculo es una escritura real, incluso en un periodo histórico.
+3. En Streamlit usar `app_expert.py` como main file. La app debe ser privada y con acceso autorizado; la contraseña compartida y el nombre declarado no sustituyen identidades individuales. Las credenciales nunca van al repositorio.
+4. Ejecutar `python -m unittest discover -q` en un entorno con las dependencias. Para reproducir el piloto localmente: `streamlit run app_expert.py`.
+
+## Controles añadidos a la entrega
+
+- Verificación adicional de los CSV serializados, destinos duplicados, horas negativas o no finitas, totales y partidas manuales.
+- Bloqueo por reporte vacío, filas incompletas, columnas sobrantes, encabezados duplicados, importes inválidos y reportes equivalentes de ambas sucursales aunque cambie el orden, formato de línea o BOM.
+- Revisión de consistencia entre reportes guardados y los importes procesados.
+- La firma de aprobación incluye avisos, revisiones, cambios tardíos y evidencia de mapeos, no solo los CSV.
+- Guía de captura manual de propinas disponible al aprobar una corrida; no debe importarse como archivo Gusto.
+- Streamlit mínimo 1.49 para soportar los argumentos de ancho usados en el código.
+
+## Validación de aceptación con nómina real (imprescindible antes de pagar)
+
+Usar primero un periodo **ya pagado** como 14–27 de noviembre de 2026. Se puede calcular vista previa, pero nunca liberar como nómina regular pendiente. Reunir los dos CSV originales EmployeeTipTotals del mismo periodo y evidencia de la nómina aprobada en Gusto de ambas LLCs, con código de empleado, puesto, horas regulares, OT, doble OT, primas, propinas cheque/efectivo y cargos de servicio. Si el informe final de Gusto expresa un concepto en dólares y no en horas, verificar la tarifa y unidad antes de comparar. No utilizar el pago neto como sustituto de estos conceptos.
+
+| Prueba | Criterio de aceptación |
+|---|---|
+| Acceso y calendario | App abre sin error; ambas LLC identificadas; periodo pagado en modo histórico. |
+| Entradas | Ambos reportes auténticos reconocidos; reporte cruzado, inválido o duplicado no libera. |
+| Identidades | Empleados con obligaciones aparecen y se vinculan únicamente al destino correcto; se verifica persistencia en Neon con un caso autorizado. |
+| Cálculo | Comparar empleado + puesto + concepto con la nómina aprobada. Toda diferencia debe estar cuantificada y explicada; no basta el total global. |
+| Captura manual | Comprobar los importes de Plaza Bonita también fuera del CSV de importación. |
+| Reglas laborales | Responsable de nómina confirma semana laboral, OT/DT, descansos, compensación por periodo, asalariados y relaciones entre LLC. |
+| Seguridad | Histórico bloqueado para pago; reporte inválido, obligaciones retenidas y fallo de consulta impiden liberar; revisar vigencia de aprobación. |
+| UX | Operador completa el flujo en navegador real sin asistencia técnica, sin perder reportes al navegar. |
+| Nómina pendiente | Una vez superado lo anterior, probar con un periodo pendiente, aprobar, importar los CSV y conciliar en Gusto antes de ejecutar pago. |
+
+Registrar las diferencias y resultados; si alguna prueba crítica falla, no utilizar la corrida para pago. En la primera entrega no se exige guardar un historial durable nuevo; conservar evidencia de la aprobación, archivos y conciliación en el repositorio documental privado autorizado, nunca en GitHub.
+
+## Evidencia y límites de esta compilación
+
+`python -m unittest discover -q`: 476 pruebas contabilizadas, 464 aprobadas, 12 omitidas, cero fallos. Incluye 16 nuevos controles offline. `python -m compileall -q .`: completado. No se pudo instalar Streamlit desde el índice disponible; no se ejecutó AppTest ni se comprobó el renderizado real. No se conectó a Toast, Gusto o Neon en esta compilación. No se recibieron aquí los dos Tips Manager y una referencia de nómina pagada que permita certificar la conciliación por persona. El piloto no equivale a certificación de nómina, ni de cumplimiento laboral.
+
+Los reportes y aprobaciones siguen siendo de sesión. Una descarga ya emitida no puede revocarse; verificar vigencia y conciliar en Gusto antes de pagar. Las dos LLC se liberan juntas en este flujo, sin modalidad independiente. El archivo manual de propinas requiere captura humana posterior. No se calcula pago neto ni se ejecutan pagos. Si un reporte genuino sin registros necesita procesarse, debe aprobarse un procedimiento explícito; este piloto lo rechaza en vez de inferir cero.
