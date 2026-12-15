@@ -105,3 +105,22 @@ Flujo: seleccionar periodo, analizar, vincular identidades con actividad, cargar
 Solo se libera si todas las horas, primas, propinas y cargos de las fuentes procesadas están asignados a destinos válidos, sin partidas retenidas, excluidas con actividad, importes neteados sin resolver, ni captura manual. Los componentes monetarios de cada destino se contrastan al centavo con los CSV; se mantiene la tolerancia existente de redondeo de horas (0.05 h), con cuadre por empresa, empleado y puesto. También se conservan los controles de reportes, integridad, turnos abiertos, periodo cerrado y pendiente en Gusto, vigencia de datos y aprobación. Una identidad vinculada no basta si su perfil está inactivo o su puesto no figura en una fila válida; debe resolverse en Gusto si corresponde. Las cuentas de sistema con importes requieren corregir el reparto en origen. Las notas administrativas no autorizan omitir obligaciones.
 
 El ZIP definitivo contiene los dos CSV Smart Import con encabezados originales y `LEER_ANTES_DE_PROCESAR.txt` con advertencias. No contiene CSV parciales ni un reporte de partidas para captura posterior. El botón de revisión NO IMPORTAR continúa disponible para periodos históricos o vistas previas con pendientes, con encabezados diferenciados intencionalmente. Las pruebas locales no sustituyen una importación real en una nómina nueva y pendiente.
+
+### RC3 — Vista previa primero
+
+En **Revisar y exportar**, la tabla Smart Import aparece antes de los
+controles de descarga y de cualquier análisis. Con el periodo analizado y los
+dos reportes de Tips Manager guardados, la vista previa se calcula al entrar
+si no hay una corrida vigente. Se puede actualizar manualmente; un error no
+provoca reintentos automáticos repetidos. Las pestañas Plaza Bonita y Gaslamp
+muestran las filas serializadas por `csv_de_gusto`, con todas las columnas,
+los códigos y los campos vacíos sin reinterpretar.
+
+Las incidencias pendientes no ocultan la vista previa: aparece un aviso
+breve, con acceso a **Resolver pendientes**. El cuadre, la trazabilidad,
+los avisos y la conciliación histórica se consultan únicamente al elegir
+**Análisis y conciliación**. Las decisiones de excepción se consultan en
+**Historial de decisiones**. Los archivos de revisión siguen disponibles con
+encabezados NO IMPORTAR. No se altera el contrato de exportación completa:
+la descarga Smart Import requiere cobertura íntegra, calendario pendiente,
+aprobación y revalidación. No se modifican las conexiones ni los datos de Neon.

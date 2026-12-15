@@ -7,6 +7,7 @@ from html import escape
 import hmac
 import os
 import json
+from io import StringIO
 import pandas as pd
 import streamlit as st
 import gusto_streamlit as gs
@@ -35,6 +36,10 @@ def now(): return datetime.now(timezone.utc)
 def secret(k): return str(gs.setting(k,''))
 def fmt(x): return f'{float(x):,.2f}'
 def usd(x): return '$'+fmt(x)
+
+def smart_import_preview(rows):
+    # Render precisely the serialized CSV: preserve employee codes and empty cells.
+    return pd.read_csv(StringIO(ge.csv_de_gusto(rows)), dtype=str, keep_default_na=False)
 def closed(end): return end<tp.dia_de_negocio()
 
 def access():
@@ -319,7 +324,7 @@ with st.sidebar:
         S.clear(); st.rerun()
 st.markdown('<div class="eyebrow">Operaciones / Nómina</div>',unsafe_allow_html=True)
 st.title(page)
-st.caption(NAV[page])
+st.caption('Consulta primero las filas que se prepararían para Gusto. Revisa pendientes y análisis solo cuando los necesites.' if page=='Revisar y exportar' else NAV[page])
 if page=='Configuración':
     side_status.caption('Administración y soporte')
     st.subheader('Preferencias y soporte'); st.caption('Las conexiones se administran mediante los Secrets existentes.')
@@ -337,7 +342,7 @@ if page=='Configuración':
         debug_reports,debug_errors=w.validate_saved_reports(S.get('expert_tip_inputs',{}),period,roster_names(found_debug))
         valid_debug=bool(run and len(found_debug)==len(C) and len(debug_reports)==len(C) and not debug_errors and run.get('period')==period and run.get('revisions')=={c:v[1]['revision'] for c,v in found_debug.items()} and run.get('identity')==gs.connection_identity() and run.get('reports')=={c:r['digest'] for c,r in debug_reports.items()} and now()-run['created']<timedelta(minutes=15))
         payload=debug_report(S.get('debug_catalogs_v5',{}),run.get('result'),period,S.get('debug_errors_v5',{}),'managed',stale=not valid_debug,alias_key=ui.alias_key(),run_period=S.get('debug_run_period_v5'),analysis=analysis)
-        payload['app_version']='Payroll Workspace RC3 CSV completo operativo'; payload['workspace']={'companies_verified':list(analysis),'calendar_states':{c:v['state'] for c,v in w.period_state(S.get('expert_calendars',{}),period).items()},'approval_in_session':bool(S.get('expert_approval')),'result_in_session':bool(run)}
+        payload['app_version']='Payroll Workspace RC3 vista previa primero'; payload['workspace']={'companies_verified':list(analysis),'calendar_states':{c:v['state'] for c,v in w.period_state(S.get('expert_calendars',{}),period).items()},'approval_in_session':bool(S.get('expert_approval')),'result_in_session':bool(run)}
         payload['workspace']['period_exceptions']={c:{'follow_up_count':len(ex.period_records(d['state'],'period_exceptions',period)),'tip_confirmations_count':len(ex.period_records(d['state'],'tip_rows',period))} for c,(_,d,_,_,_) in found_debug.items()}
         st.download_button('Descargar diagnóstico técnico',json.dumps(payload,ensure_ascii=False,indent=2,allow_nan=False),f'diagnostico_workspace_{period[0]}_{period[1]}.json',mime='application/json')
     except Exception as e: error('debug_export',e)
@@ -408,7 +413,7 @@ with acol:
 for col,c in zip(st.columns(2),C):
     with col:
         v=states[c]; flag(LABEL[c]+' · '+{'pending':'Pendiente','processed':'Procesada','unknown':'No identificado'}[v['state']],{'pending':'good','processed':'neutral','unknown':'warn'}[v['state']]); st.caption('Cheque: '+(v['check'].strftime('%d/%m/%Y') if v['check'] else 'Sin verificar'))
-if not w.pending_period(states): st.info('Modo revisión histórica o calendario no confirmado. Puedes analizar y calcular una vista previa, pero no exportar para pago.')
+if not w.pending_period(states) and page!='Revisar y exportar': st.info('Modo revisión histórica o calendario no confirmado. Puedes analizar y calcular una vista previa, pero no exportar para pago.')
 found=verified(period)
 if len(found)!=len(C):
     st.info('Pulsa Analizar periodo para consultar ambas empresas y habilitar esta sección. Los reportes guardados en esta sesión se conservan si no cambias el periodo.')
@@ -542,18 +547,24 @@ if page=='Incidencias':
     st.button('Ir a propinas y continuar revisión',on_click=go,args=('Propinas',),type='secondary')
     st.caption('Puedes calcular aunque haya advertencias. La descarga definitiva exige que todas las partidas de origen tengan destino válido.')
     st.stop()
-# Only the review screen renders computation and release controls.
+# Preview and release are deliberately independent: unresolved items never hide a calculated table.
 with st.container(border=True):
-    st.subheader('Calcular vista previa')
+    st.subheader('Vista previa de Gusto')
+    preview_area=st.container()
     revisions={c:v[1]['revision'] for c,v in found.items()}; identity=gs.connection_identity(); report_hash={c:r['digest'] for c,r in reports.items()}
     ready=len(reports)==len(C) and not issues and closed(period[1])
     if not ready:
-        st.info('Carga y guarda los dos reportes válidos para calcular.')
-        st.button('Ir a propinas',on_click=go,args=('Propinas',))
-    if st.button('Calcular vista previa',type='primary',disabled=not ready,width='stretch'):
+        st.info(f'Reportes de propinas validados: {len(reports)}/2. Guarda los dos archivos correctos para ver la nómina completa.')
+        st.button('Ir a propinas',on_click=go,args=('Propinas',),type='primary')
+        st.stop()
+    # Calculate once on entry for the current verified inputs. Do not retry on every rerun.
+    attempt=(period,identity,tuple(sorted(revisions.items())),tuple(sorted(report_hash.items())),tuple((c,found[c][1]['time']) for c in C))
+    recalc=st.button('Actualizar vista previa' if current else 'Calcular vista previa',type='secondary',width='stretch',key='review_recalc')
+    if recalc or (not current and S.get('expert_preview_attempt')!=attempt):
         invalidate()
+        S['expert_preview_attempt']=attempt
         try:
-            with st.spinner('Calculando y conciliando horas, primas y propinas…'):
+            with st.spinner('Preparando la tabla de Gusto…'):
                 t=toast(); locations=S['expert_locations']; snapshot=ui.snapshot(t,locations)
                 snapshot['tip_report_digests']=report_hash; snapshot['single_job_fallback']=True
                 result=ge.build(t,*period,{c:v['rows'] for c,v in reports.items()},companias=set(C),mapping_snapshot=snapshot,complete_csv=True)
@@ -567,136 +578,168 @@ with st.container(border=True):
         except Exception as e: error('generate',e)
     run=S.get('expert_run'); current=bool(run and ready and run['period']==period and run['revisions']==revisions and run['identity']==identity and run['reports']==report_hash and run['result'].get('delivery_policy')==delivery.POLICY and now()-run['created']<timedelta(minutes=15))
     if not current:
-        if run: st.warning('La vista previa ya no corresponde a las entradas vigentes. Calcula nuevamente.')
+        st.info('No hay una vista previa vigente. Pulsa Calcular vista previa; si cambió el catálogo, pulsa Analizar periodo.')
         st.stop()
-    result=run['result']; blockers=w.final_reasons(result,complete_csv=True,with_warnings=True)+delivery.source_reasons(result,reports)
-    flag('Vista previa con bloqueos' if blockers else 'CSV completos · listos para aprobar','bad' if blockers else 'good')
-    if blockers:
-        st.error('Faltan destinos válidos o hay errores de integridad. Resuelve solo las partidas indicadas y vuelve a calcular. Las diferencias de tarifas no bloquean por sí solas.')
-        st.button('Ir a resolver empleados y puestos',on_click=go,args=('Incidencias',),type='primary')
-        with st.expander('Motivos técnicos de bloqueo'):
-            for reason in blockers: st.write(reason)
-    rows=[]
-    for c,fs in result.get('by_company',{}).items():
-        def sumcol(k): return sum(float(f.get(k) or 0) for f in fs)
-        rows.append({'Empresa':LABEL.get(c,c),'Regular':sumcol('regular_hours'),'OT':sumcol('overtime_hours'),'Doble OT':sumcol('double_overtime_hours'),'Primas (h)':sumcol('missed_break_hours'),'Tips cheque':sumcol('paycheck_tips'),'Tips efectivo':sumcol('cash_tips'),'Cargos':sumcol('custom_earning_distributed_service_charges')})
-    st.dataframe(pd.DataFrame(rows),hide_index=True)
-    with st.expander('Cuadre: origen, CSV y partidas pendientes',expanded=bool(blockers)):
-        st.dataframe([{'Concepto':k,'Origen':v[0],'CSV':v[1],'Retenido / sin destino':v[2],'Captura anterior (debe ser 0)':v[3],'Diferencia':v[0]-sum(v[1:])} for k,v in delivery.balance(result).items()],hide_index=True)
-        if result.get('held_back'): st.dataframe(result['held_back'],hide_index=True)
+    result=run['result']
+    with preview_area:
+        st.caption('Filas tal como se escribirían en Smart Import · Horas y USD · Vista previa, no aprobación de pago.')
+        for c,tab in zip(C,st.tabs([LABEL[c] for c in C])):
+            with tab:
+                frame=smart_import_preview(result.get('by_company',{}).get(c,[]))
+                st.dataframe(frame,hide_index=True,width='stretch',height=440,key='smart_preview_'+c)
+                st.caption(f'{len(frame)} filas de la plantilla · Desplaza horizontalmente para ver todas las columnas.')
+    blockers=w.final_reasons(result,complete_csv=True,with_warnings=True)+delivery.source_reasons(result,reports)
+    historical=all(v['state']=='processed' for v in states.values())
+    if historical:
+        st.info('Periodo ya procesado en Gusto. Puedes revisar la tabla, pero no volver a exportarla para pago.')
     pending_summary=delivery.totals(result)
     if delivery.has_pending(result):
-        st.warning(f"Fuera de los CSV: {fmt(pending_summary['hours'])} h, {fmt(pending_summary['premium'])} h de primas y {usd(pending_summary['tips'])} netos en propinas/cargos ({pending_summary['tip_rows']} filas monetarias). Resuelve estas partidas para descargar los CSV completos.")
-        st.dataframe(delivery.pending_rows(result),hide_index=True)
-    with st.expander('Propinas: destino por fila de Tips Manager',expanded=bool(blockers)):
-        trace=result.get('tip_trace',[])
-        st.caption('Fila del CSV original (encabezado = 1). Los destinos son los preparados; el cuadre anterior comprueba lo escrito. Los ajustes posteriores en Gusto no se sobrescriben desde esta pantalla.')
-        if trace:
-            totals={}
-            for r in trace:
-                k=(r['company'],r['status'],r['reason']); totals[k]=totals.get(k,0)+r['total']
-            st.dataframe([{'Empresa':LABEL.get(c,c),'Destino':status,'Motivo':reason,'Importe':round(v,2)} for (c,status,reason),v in sorted(totals.items())],hide_index=True)
-            pending=[r for r in trace if r['status'] not in ('csv','captura_manual') and any(abs(r[k])>.005 for k in ('cash','non_cash','gratuity'))]
-            st.write(f'{len(pending)} partidas con dinero requieren revisión.')
-            labels={'nombre_exacto':'Nombre exacto','nombre_legacy':'Mapa anterior','nombre_legal_y_horas_puesto':'Nombre legal y horas de puesto coinciden','nombre_no_encontrado':'Nombre no encontrado','nombre_ambiguo':'Más de un registro posible','registro_excluido':'Registro excluido','vinculo_no_verificado':'Identidad pendiente','puesto_sin_equivalencia':'Puesto sin equivalencia','puesto_no_autorizado':'Puesto no autorizado para empleado','cuenta_sistema':'Cuenta sin persona','captura_propina_puesto_unico':'Propina: único puesto de captura verificado','captura_puesto_unico_verificado':'Único puesto horario válido del empleado'}
-            def display_tip(r):
-                return {'Empresa':LABEL.get(r['company'],r['company']),'Fila':r['row'],'Empleado':r['employee'],'Puesto':r['job'],'Horas reporte':r['hours'],'Importe':r['total'],'Destino':r['title'] or 'Pendiente','Motivo':labels.get(r['reason'],r['reason']),'Candidatos Toast':len(r['candidates'])}
-            if pending:
-                st.dataframe([{**display_tip(r),'Qué hacer':guided.tip_action(r['reason'])} for r in pending],hide_index=True)
-                st.button('Buscar empleado en Directorio',on_click=go,args=('Directorio',),key='tip_go_directory')
-            recovered=[r for r in trace if r['status'] in ('csv','captura_manual') and r['reason'] in ('nombre_legal_y_horas_puesto','captura_propina_puesto_unico','captura_puesto_unico_verificado') and any(abs(r[k])>.005 for k in ('cash','non_cash','gratuity'))]
-            if recovered:
-                st.warning('Destinos automáticos: identidad verificada, coincidencia de horas cuando corresponde o único puesto horario válido. No se modificaron los puestos laborales ni los mapeos.')
-                st.dataframe([display_tip(r) for r in recovered],hide_index=True)
-        else: st.info('Sin trazabilidad disponible; calcula nuevamente.')
-    with st.expander('Resolver propinas ambiguas / seguimiento',expanded=bool(delivery.pending_tips(result))):
-        exception_actor=st.text_input('Operador de excepciones',value=S.get('expert_operator_saved',''),key='exception_review_actor')
-        saved_notes=[]
-        for c,(_,d,a,_,_) in found.items():
-            people={gm.text(t.get('guid')):t for t in d['people']}
-            for key,decision in ex.period_records(d['state'],'period_exceptions',period).items():
-                _,_,kind,subject=json.loads(key)
-                saved_notes.append({'Sucursal':LABEL[c],'Incidencia':gm.toast_name(people.get(subject,{})) if kind=='employee' else 'Cuenta de sistema / fila de reporte','Seguimiento':ex.STATUSES[ex.note_details(decision['target'])['status']],'Justificación':decision['reason'],'Importes observados':json.dumps(ex.note_details(decision['target'])['amounts'],ensure_ascii=False)})
-        if saved_notes:
-            st.dataframe(saved_notes,hide_index=True)
-            st.caption('Seguimientos administrativos: no son comprobantes de pago ni sustituyen las validaciones de la corrida.')
-        if trace:
-            for r in trace:
-                c=r['company']
-                key=ex.row_key(period,reports[c]['digest'],r['row'],reports[c]['rows'][r['row']-2])
-                if ((r['reason'] in ('nombre_ambiguo','confirmacion_propina_no_vigente','cuenta_sistema') and any(abs(r[k])>.005 for k in ('cash','non_cash','gratuity'))) or key in found[c][1]['state'].get('tip_rows',{})):
-                    exui.tip_panel(r,found,reports,period,exception_actor,lambda c,k,src,tgt,reason,op:save_resolution(c,found,k,src,tgt,reason,op))
-    with st.expander('Retirar decisiones de este periodo / historial'):
-        decisions={}; descriptions={}
-        for c,(_,d,_,_,_) in found.items():
-            people={gm.text(t.get('guid')):t for t in d['people']}
-            for group in ('period_exceptions','tip_rows'):
-                for key,decision in ex.period_records(d['state'],group,period).items():
-                    parts=json.loads(key); k=(c,group,key); decisions[k]=decision
-                    if group=='tip_rows': label='Propinas, fila '+str(parts[3])+' · archivo '+parts[2][:10]
-                    elif parts[2]=='employee': label=gm.toast_name(people.get(parts[3],{})) or 'Registro Toast no disponible'
-                    else: label='Seguimiento de cuenta de sistema'
-                    descriptions[k]=LABEL[c]+' · '+label
-        if decisions:
-            chosen=st.selectbox('Registro guardado',[None,*decisions],format_func=lambda k:'Seleccionar registro' if k is None else descriptions[k],key='exception_revoke_choice')
-            if chosen:
-                st.text(decisions[chosen]['reason'])
-                if st.button('Retirar decisión seleccionada',disabled=not exception_actor.strip(),key='exception_revoke'):
-                    c,group,key=chosen
-                    save_resolution(c,found,'tip_row_clear' if group=='tip_rows' else 'period_exception_clear',key,'','Decisión retirada; se conserva historial.',exception_actor)
-        else: st.caption('Sin decisiones de excepción guardadas para este periodo.')
-        history_company=st.selectbox('Sucursal para historial',C,format_func=LABEL.get,key='exception_history_company')
-        if st.button('Consultar historial en Neon',key='exception_history_read'):
-            try:
-                history=[r for r in found[history_company][3].history() if r['Tipo'] in ex.KINDS and json.loads(r['Origen Toast'])[:2]==list(map(str,period))]
-                st.dataframe(history,hide_index=True) if history else st.info('Sin eventos de excepción en las últimas 30 revisiones.')
-            except Exception as e: error('exception_history',e)
+        st.warning(f"Vista previa incompleta: faltan {fmt(pending_summary['hours'])} h, {fmt(pending_summary['premium'])} h de primas y {usd(pending_summary['tips'])} netos en propinas/cargos. No se han perdido; resuelve sus destinos antes de exportar.")
+    if blockers:
+        st.caption('La tabla anterior sigue disponible. La descarga definitiva requiere resolver los pendientes o errores de integridad.')
+    elif w.pending_period(states):
+        flag('CSV completos · listos para aprobar','good')
+    release_area=st.container()
+    if blockers:
+        st.button('Ver qué falta resolver',on_click=lambda: S.update(review_detail_mode='Resolver pendientes'),key='review_show_pending',width='stretch')
+    detail_mode=st.radio('Opciones adicionales',['Vista previa','Resolver pendientes','Análisis y conciliación','Historial de decisiones'],horizontal=True,key='review_detail_mode')
+    trace=result.get('tip_trace',[])
+    # All details are opt-in; do not render diagnostic tables before the payroll rows.
+    if detail_mode=='Resolver pendientes':
+        st.button('Ir a empleados y puestos',on_click=go,args=('Incidencias',),type='primary')
+        if delivery.has_pending(result):
+            pending_rows=delivery.pending_rows(result)
+            st.dataframe([{'Sucursal':LABEL.get(r['Empresa'],r['Empresa']),'Empleado':r['Empleado'],'Puesto':r['Puesto'],'Horas':r['Horas'],'Primas (h)':r['Primas'],'Propinas y cargos (USD)':r['Total_propinas'],'Qué hacer':guided.tip_action(r['Motivo']) if r['Tipo']=='Propinas / cargos' else r['Accion']} for r in pending_rows],hide_index=True,width='stretch')
+        else: st.info('No hay partidas retenidas. Si la descarga está bloqueada, consulta los motivos en Análisis y conciliación.')
+        if blockers and not delivery.has_pending(result):
+            st.button('Ver motivos de bloqueo',on_click=lambda: S.update(review_detail_mode='Análisis y conciliación'),key='review_show_analysis')
+        with st.expander('Resolver propinas ambiguas / seguimiento',expanded=True):
+            exception_actor=st.text_input('Operador de excepciones',value=S.get('expert_operator_saved',''),key='exception_review_actor')
+            saved_notes=[]
+            for c,(_,d,a,_,_) in found.items():
+                people={gm.text(t.get('guid')):t for t in d['people']}
+                for key,decision in ex.period_records(d['state'],'period_exceptions',period).items():
+                    _,_,kind,subject=json.loads(key)
+                    saved_notes.append({'Sucursal':LABEL[c],'Incidencia':gm.toast_name(people.get(subject,{})) if kind=='employee' else 'Cuenta de sistema / fila de reporte','Seguimiento':ex.STATUSES[ex.note_details(decision['target'])['status']],'Justificación':decision['reason'],'Importes observados':json.dumps(ex.note_details(decision['target'])['amounts'],ensure_ascii=False)})
+            if saved_notes:
+                st.dataframe(saved_notes,hide_index=True)
+                st.caption('Seguimientos administrativos: no son comprobantes de pago ni sustituyen las validaciones de la corrida.')
+            if trace:
+                for r in trace:
+                    c=r['company']
+                    key=ex.row_key(period,reports[c]['digest'],r['row'],reports[c]['rows'][r['row']-2])
+                    if ((r['reason'] in ('nombre_ambiguo','confirmacion_propina_no_vigente','cuenta_sistema') and any(abs(r[k])>.005 for k in ('cash','non_cash','gratuity'))) or key in found[c][1]['state'].get('tip_rows',{})):
+                        exui.tip_panel(r,found,reports,period,exception_actor,lambda c,k,src,tgt,reason,op:save_resolution(c,found,k,src,tgt,reason,op))
+    elif detail_mode=='Análisis y conciliación':
+        if blockers:
+            with st.expander('Motivos técnicos de bloqueo'):
+                for reason in blockers: st.write(reason)
+        rows=[]
+        for c,fs in result.get('by_company',{}).items():
+            def sumcol(k): return sum(float(f.get(k) or 0) for f in fs)
+            rows.append({'Empresa':LABEL.get(c,c),'Regular':sumcol('regular_hours'),'OT':sumcol('overtime_hours'),'Doble OT':sumcol('double_overtime_hours'),'Primas (h)':sumcol('missed_break_hours'),'Tips cheque':sumcol('paycheck_tips'),'Tips efectivo':sumcol('cash_tips'),'Cargos':sumcol('custom_earning_distributed_service_charges')})
+        st.dataframe(pd.DataFrame(rows),hide_index=True)
+        with st.expander('Cuadre: origen, CSV y partidas pendientes',expanded=False):
+            st.dataframe([{'Concepto':k,'Origen':v[0],'CSV':v[1],'Retenido / sin destino':v[2],'Captura anterior (debe ser 0)':v[3],'Diferencia':v[0]-sum(v[1:])} for k,v in delivery.balance(result).items()],hide_index=True)
+            if result.get('held_back'): st.dataframe(result['held_back'],hide_index=True)
+        with st.expander('Propinas: destino por fila de Tips Manager',expanded=False):
+            trace=result.get('tip_trace',[])
+            st.caption('Fila del CSV original (encabezado = 1). Los destinos son los preparados; el cuadre anterior comprueba lo escrito. Los ajustes posteriores en Gusto no se sobrescriben desde esta pantalla.')
+            if trace:
+                totals={}
+                for r in trace:
+                    k=(r['company'],r['status'],r['reason']); totals[k]=totals.get(k,0)+r['total']
+                st.dataframe([{'Empresa':LABEL.get(c,c),'Destino':status,'Motivo':reason,'Importe':round(v,2)} for (c,status,reason),v in sorted(totals.items())],hide_index=True)
+                pending=[r for r in trace if r['status'] not in ('csv','captura_manual') and any(abs(r[k])>.005 for k in ('cash','non_cash','gratuity'))]
+                st.write(f'{len(pending)} partidas con dinero requieren revisión.')
+                labels={'nombre_exacto':'Nombre exacto','nombre_legacy':'Mapa anterior','nombre_legal_y_horas_puesto':'Nombre legal y horas de puesto coinciden','nombre_no_encontrado':'Nombre no encontrado','nombre_ambiguo':'Más de un registro posible','registro_excluido':'Registro excluido','vinculo_no_verificado':'Identidad pendiente','puesto_sin_equivalencia':'Puesto sin equivalencia','puesto_no_autorizado':'Puesto no autorizado para empleado','cuenta_sistema':'Cuenta sin persona','captura_propina_puesto_unico':'Propina: único puesto de captura verificado','captura_puesto_unico_verificado':'Único puesto horario válido del empleado'}
+                def display_tip(r):
+                    return {'Empresa':LABEL.get(r['company'],r['company']),'Fila':r['row'],'Empleado':r['employee'],'Puesto':r['job'],'Horas reporte':r['hours'],'Importe':r['total'],'Destino':r['title'] or 'Pendiente','Motivo':labels.get(r['reason'],r['reason']),'Candidatos Toast':len(r['candidates'])}
+                if pending:
+                    st.dataframe([{**display_tip(r),'Qué hacer':guided.tip_action(r['reason'])} for r in pending],hide_index=True)
+                    st.button('Buscar empleado en Directorio',on_click=go,args=('Directorio',),key='tip_go_directory')
+                recovered=[r for r in trace if r['status'] in ('csv','captura_manual') and r['reason'] in ('nombre_legal_y_horas_puesto','captura_propina_puesto_unico','captura_puesto_unico_verificado') and any(abs(r[k])>.005 for k in ('cash','non_cash','gratuity'))]
+                if recovered:
+                    st.warning('Destinos automáticos: identidad verificada, coincidencia de horas cuando corresponde o único puesto horario válido. No se modificaron los puestos laborales ni los mapeos.')
+                    st.dataframe([display_tip(r) for r in recovered],hide_index=True)
+            else: st.info('Sin trazabilidad disponible; calcula nuevamente.')
+        manual=result.get('tips_a_mano_por_renglon') or []; salaried=[s for ss in result.get('gusto_shift_snapshot',{}).values() for s in ss if s.get('salaried')]
+        if manual: st.error('Resultado anterior con captura manual. Calcula nuevamente; no se puede liberar.'); st.dataframe(manual,hide_index=True)
+        if salaried: st.warning('Hay turnos asalariados: valida clasificación, salario del periodo y posibles primas fuera de la comparación horaria.')
+        if result.get('avisos') or result.get('warnings') or result.get('revisar') or result.get('mapping_v4',{}).get('cross'):
+            with st.expander('Avisos y controles adicionales (informativos)',expanded=False):
+                for message in dict.fromkeys([a.get('texto','') for a in result.get('avisos',[])]+list(result.get('warnings') or [])+list(result.get('revisar') or [])):
+                    if message: st.write(message)
+                if result.get('mapping_v4',{}).get('cross'): st.warning('Posibles relaciones entre LLCs. Valida jornada y reglas de empleador conjunto con el responsable de nómina.'); st.write(result['mapping_v4']['cross'])
+        if historical: historical_panel(period,run)
+    elif detail_mode=='Historial de decisiones':
+        exception_actor=st.text_input('Operador de excepciones',value=S.get('expert_operator_saved',''),key='exception_history_actor')
+        with st.expander('Retirar decisiones de este periodo / historial'):
+            decisions={}; descriptions={}
+            for c,(_,d,_,_,_) in found.items():
+                people={gm.text(t.get('guid')):t for t in d['people']}
+                for group in ('period_exceptions','tip_rows'):
+                    for key,decision in ex.period_records(d['state'],group,period).items():
+                        parts=json.loads(key); k=(c,group,key); decisions[k]=decision
+                        if group=='tip_rows': label='Propinas, fila '+str(parts[3])+' · archivo '+parts[2][:10]
+                        elif parts[2]=='employee': label=gm.toast_name(people.get(parts[3],{})) or 'Registro Toast no disponible'
+                        else: label='Seguimiento de cuenta de sistema'
+                        descriptions[k]=LABEL[c]+' · '+label
+            if decisions:
+                chosen=st.selectbox('Registro guardado',[None,*decisions],format_func=lambda k:'Seleccionar registro' if k is None else descriptions[k],key='exception_revoke_choice')
+                if chosen:
+                    st.text(decisions[chosen]['reason'])
+                    if st.button('Retirar decisión seleccionada',disabled=not exception_actor.strip(),key='exception_revoke'):
+                        c,group,key=chosen
+                        save_resolution(c,found,'tip_row_clear' if group=='tip_rows' else 'period_exception_clear',key,'','Decisión retirada; se conserva historial.',exception_actor)
+            else: st.caption('Sin decisiones de excepción guardadas para este periodo.')
+            history_company=st.selectbox('Sucursal para historial',C,format_func=LABEL.get,key='exception_history_company')
+            if st.button('Consultar historial en Neon',key='exception_history_read'):
+                try:
+                    history=[r for r in found[history_company][3].history() if r['Tipo'] in ex.KINDS and json.loads(r['Origen Toast'])[:2]==list(map(str,period))]
+                    st.dataframe(history,hide_index=True) if history else st.info('Sin eventos de excepción en las últimas 30 revisiones.')
+                except Exception as e: error('exception_history',e)
     with st.expander('Descargar archivos de revisión (NO IMPORTAR)'):
         st.warning('Archivos de prueba, posiblemente incompletos. Los encabezados son diferentes a Smart Import de forma intencional. No deben subirse a Gusto.')
         test_ack=st.checkbox('Entiendo que son únicamente para validar el contenido.',key='test_ack_'+run['sig'])
         if test_ack:
             st.download_button('Descargar ZIP de revisión — NO IMPORTAR',ex.review_zip(result,period),f'NO_IMPORTAR_revision_{period[0]}_{period[1]}.zip',mime='application/zip',key='review_zip_'+run['sig'])
-    with st.expander('Detalle de empleados y archivos'):
-        for c,fs in result.get('by_company',{}).items(): st.write(LABEL.get(c,c)); st.dataframe(fs,hide_index=True)
-    manual=result.get('tips_a_mano_por_renglon') or []; salaried=[s for ss in result.get('gusto_shift_snapshot',{}).values() for s in ss if s.get('salaried')]
-    if manual: st.error('Resultado anterior con captura manual. Calcula nuevamente; no se puede liberar.'); st.dataframe(manual,hide_index=True)
-    if salaried: st.warning('Hay turnos asalariados: valida clasificación, salario del periodo y posibles primas fuera de la comparación horaria.')
-    if result.get('avisos') or result.get('warnings') or result.get('revisar') or result.get('mapping_v4',{}).get('cross'):
-        with st.expander('Avisos y controles adicionales (informativos)',expanded=False):
-            for message in dict.fromkeys([a.get('texto','') for a in result.get('avisos',[])]+list(result.get('warnings') or [])+list(result.get('revisar') or [])):
-                if message: st.write(message)
-            if result.get('mapping_v4',{}).get('cross'): st.warning('Posibles relaciones entre LLCs. Valida jornada y reglas de empleador conjunto con el responsable de nómina.'); st.write(result['mapping_v4']['cross'])
     if all(v['state']=='processed' for v in states.values()):
-        historical_panel(period,run)
-        st.info('Periodo histórico: no se puede aprobar ni exportar para volver a pagar.')
+        with release_area:
+            st.button('Descargar ambos CSV completos de Gusto',disabled=True,key='preview_historical_download',width='stretch')
         st.stop()
-    st.subheader('Descargar archivos para importar en Gusto')
-    signature=run['sig']; actor=st.text_input('Responsable de revisión',value=S.get('expert_operator_saved',''),key='expert_final_actor')
-    checked=st.checkbox('Confirmo que esta nómina no se ha pagado, revisé los totales y las tarifas aplicables e importaré los dos archivos una sola vez.',key='expert_check_'+signature)
-    if st.button('Validar estado en Gusto y aprobar',disabled=bool(blockers) or not checked or not actor.strip() or not w.pending_period(states),type='primary'):
-        S.pop('expert_approval',None)
-        try:
-            with st.spinner('Verificando nuevamente los datos antes de liberar…'):
-                failures=refresh_calendar(); latest=w.period_state(S['expert_calendars'],period)
-                if failures or not w.pending_period(latest) or latest!=states: raise RuntimeError('Estado de nómina modificado.')
-                t=toast(); locations=S['expert_locations']; snapshot=ui.snapshot(t,locations)
-                snapshot['tip_report_digests']=report_hash; snapshot['single_job_fallback']=True
-                if snapshot['revisions']!=revisions: raise RuntimeError('Revisión modificada.')
-                fresh_result=ge.build(t,*period,{c:v['rows'] for c,v in reports.items()},companias=set(C),mapping_snapshot=snapshot,complete_csv=True)
-                fresh_result['mapping_v4']={k:snapshot[k] for k in ('revisions','templates','issues','cross','identity')}
-                delivery.attach(fresh_result,snapshot)
-                fresh_result['gusto_run_audit']=gs.compare_run(fresh_result,locations)
-                if w.final_reasons(fresh_result,complete_csv=True,with_warnings=True) or delivery.source_reasons(fresh_result,reports) or w.content_signature(fresh_result)!=w.content_signature(result) or ui.current_revisions(locations)!=revisions:
-                    raise RuntimeError('Cambió el resultado o no pudo verificarse.')
-                S['expert_approval']=(signature,actor.strip()); S['expert_approval_at']=now(); S['expert_release_states']=latest
-                st.success('Aprobación de esta sesión registrada. No se ejecutó ningún pago.')
-        except Exception as e:
-            invalidate(); ui.record_error('approve',e); st.error('No se pudo confirmar que el resultado siga vigente. Vuelve a calcular antes de exportar.'); st.stop()
-    approved=S.get('expert_approval')==(signature,actor.strip())
-    fresh=bool(S.get('expert_approval_at') and now()-S['expert_approval_at']<timedelta(minutes=5) and S.get('expert_release_states')==w.period_state(S['expert_calendars'],period))
-    reasons=w.release_reasons(states=w.period_state(S['expert_calendars'],period),reports=reports,current=current,result=result,approved=approved,checks=checked and bool(actor.strip()),closed=closed(period[1]),fresh=fresh,complete_csv=True,with_warnings=True)
-    if not reasons:
-        st.download_button('Descargar ambos CSV completos de Gusto',delivery.delivery_zip(result,period),f'Nomina_Gusto_{period[0]}_{period[1]}.zip',mime='application/zip',type='primary',width='stretch')
-        st.warning('Importa una sola vez, antes de los ajustes de Tany. No reimportes sobre un borrador modificado sin revisar los importes: podrías sobrescribir cambios o duplicar pagos.')
-        st.caption('Importa únicamente los dos CSV Smart Import, uno por empresa. No hay partidas retenidas. Las advertencias se incluyen en un archivo de texto. La aprobación local no equivale a pago.')
-    else: st.caption('Exportación no disponible: '+ ' · '.join(reasons[:3]))
+    with release_area:
+        if blockers or not w.pending_period(states):
+            st.caption('Descarga definitiva no disponible. '+('Consulta los pendientes en Opciones adicionales.' if blockers else 'El calendario de pago no está confirmado.'))
+            st.button('Descargar ambos CSV completos de Gusto',disabled=True,key='preview_blocked_download',width='stretch')
+            st.stop()
+        st.subheader('Descargar archivos para importar en Gusto')
+        signature=run['sig']; actor=st.text_input('Responsable de revisión',value=S.get('expert_operator_saved',''),key='expert_final_actor')
+        checked=st.checkbox('Confirmo que esta nómina no se ha pagado, revisé los totales y las tarifas aplicables e importaré los dos archivos una sola vez.',key='expert_check_'+signature)
+        if st.button('Validar estado en Gusto y aprobar',disabled=bool(blockers) or not checked or not actor.strip() or not w.pending_period(states),type='primary'):
+            S.pop('expert_approval',None)
+            try:
+                with st.spinner('Verificando nuevamente los datos antes de liberar…'):
+                    failures=refresh_calendar(); latest=w.period_state(S['expert_calendars'],period)
+                    if failures or not w.pending_period(latest) or latest!=states: raise RuntimeError('Estado de nómina modificado.')
+                    t=toast(); locations=S['expert_locations']; snapshot=ui.snapshot(t,locations)
+                    snapshot['tip_report_digests']=report_hash; snapshot['single_job_fallback']=True
+                    if snapshot['revisions']!=revisions: raise RuntimeError('Revisión modificada.')
+                    fresh_result=ge.build(t,*period,{c:v['rows'] for c,v in reports.items()},companias=set(C),mapping_snapshot=snapshot,complete_csv=True)
+                    fresh_result['mapping_v4']={k:snapshot[k] for k in ('revisions','templates','issues','cross','identity')}
+                    delivery.attach(fresh_result,snapshot)
+                    fresh_result['gusto_run_audit']=gs.compare_run(fresh_result,locations)
+                    if w.final_reasons(fresh_result,complete_csv=True,with_warnings=True) or delivery.source_reasons(fresh_result,reports) or w.content_signature(fresh_result)!=w.content_signature(result) or ui.current_revisions(locations)!=revisions:
+                        raise RuntimeError('Cambió el resultado o no pudo verificarse.')
+                    S['expert_approval']=(signature,actor.strip()); S['expert_approval_at']=now(); S['expert_release_states']=latest
+                    st.success('Aprobación de esta sesión registrada. No se ejecutó ningún pago.')
+            except Exception as e:
+                invalidate(); ui.record_error('approve',e); st.error('No se pudo confirmar que el resultado siga vigente. Vuelve a calcular antes de exportar.'); st.stop()
+        approved=S.get('expert_approval')==(signature,actor.strip())
+        fresh=bool(S.get('expert_approval_at') and now()-S['expert_approval_at']<timedelta(minutes=5) and S.get('expert_release_states')==w.period_state(S['expert_calendars'],period))
+        reasons=w.release_reasons(states=w.period_state(S['expert_calendars'],period),reports=reports,current=current,result=result,approved=approved,checks=checked and bool(actor.strip()),closed=closed(period[1]),fresh=fresh,complete_csv=True,with_warnings=True)
+        if not reasons:
+            st.download_button('Descargar ambos CSV completos de Gusto',delivery.delivery_zip(result,period),f'Nomina_Gusto_{period[0]}_{period[1]}.zip',mime='application/zip',type='primary',width='stretch')
+            st.warning('Importa una sola vez, antes de los ajustes de Tany. No reimportes sobre un borrador modificado sin revisar los importes: podrías sobrescribir cambios o duplicar pagos.')
+            st.caption('Importa únicamente los dos CSV Smart Import, uno por empresa. No hay partidas retenidas. Las advertencias se incluyen en un archivo de texto. La aprobación local no equivale a pago.')
+        else: st.caption('Exportación no disponible: '+ ' · '.join(reasons[:3]))

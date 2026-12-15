@@ -1,0 +1,115 @@
+"""Execute the review page with synthetic data and a recording Streamlit stand-in.
+No live UI server, payroll credentials, or database needed.
+"""
+import ast
+import csv
+from datetime import datetime, timezone
+from io import StringIO
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+import unittest
+import pandas as pd
+import gusto_export as ge
+import payroll_delivery as delivery
+import payroll_workspace as w
+from test_payroll_workspace import P, states
+from test_payroll_delivery import fixture, complete_fixture
+
+SOURCE = Path(__file__).with_name('app.py').read_text()
+TREE = ast.parse(SOURCE)
+NS = dict(pd=pd, ge=ge, StringIO=StringIO)
+func = next(n for n in TREE.body if isinstance(n, ast.FunctionDef) and n.name=='smart_import_preview')
+exec(compile(ast.Module(body=[func], type_ignores=[]), 'app.py', 'exec'), NS)
+preview = NS['smart_import_preview']
+PAGE = compile(SOURCE[SOURCE.index('# Preview and release are deliberately independent'):], 'app.py:review', 'exec')
+
+class Stop(Exception): pass
+
+class Screen:
+    def __init__(self): self.events=[]
+    def __enter__(self): return self
+    def __exit__(self,*args): pass
+    def container(self,**kwargs): return self
+    def tabs(self,labels): self.events.append(('tabs', labels)); return [self for _ in labels]
+    def dataframe(self,data,**kwargs): self.events.append(('table',data))
+    def button(self,label,**kwargs): self.events.append(('button',label,kwargs)); return False
+    def radio(self,label,options,**kwargs): self.events.append(('radio',label)); return options[0]
+    def checkbox(self,*args,**kwargs): return False
+    def text_input(self,*args,**kwargs): return ''
+    def expander(self,label,**kwargs): self.events.append(('expander',label)); return self
+    def spinner(self,*args,**kwargs): return self
+    def stop(self): raise Stop()
+    def download_button(self,*args,**kwargs): self.events.append(('download',args[0]))
+    def __getattr__(self,name): return lambda *args,**kwargs: self.events.append((name,*args))
+
+
+def setup(data, *, processed=False, loaded=True, cached=True):
+    r,reports=data
+    if not loaded: reports={}
+    stamp=datetime(2026,12,15,18,tzinfo=timezone.utc)
+    rev={c:1 for c in w.COMPANIES}; identity='test'; hashes={c:v['digest'] for c,v in reports.items()}
+    ss=states()
+    if processed:
+        for v in ss.values(): v['state']='processed'
+    S={'expert_calendars':{c:{P:v} for c,v in ss.items()},'expert_locations':[]}
+    if cached: S['expert_run']=dict(period=P,result=r,revisions=rev,identity=identity,reports=hashes,created=stamp,sig='test',rosters={})
+    st=Screen(); engine=SimpleNamespace(build=Mock(return_value=r),csv_de_gusto=ge.csv_de_gusto)
+    snap={k:{} for k in ('templates','issues','cross','rosters')};snap.update(revisions=rev,identity=identity,identity_links=r['confirmed_identities']);snap['templates']=r['mapping_v4']['templates']
+    ui=SimpleNamespace(snapshot=Mock(return_value=snap),current_revisions=Mock(return_value=rev))
+    def invalidate():
+        S.pop('expert_run',None);S.pop('expert_approval',None)
+    return dict(NS, st=st,S=S,C=w.COMPANIES,LABEL=w.LABEL,w=w,delivery=delivery,ge=engine,ui=ui,gs=SimpleNamespace(connection_identity=lambda:identity,compare_run=lambda *x:r['gusto_run_audit']),
+                now=lambda:stamp,closed=lambda _:True,period=P,states=ss,reports=reports,issues=[],found={c:(None,{'revision':1,'time':stamp},None,None,None) for c in w.COMPANIES},
+                current=cached,fmt=lambda x:f'{float(x):.2f}',usd=lambda x:f'${float(x):.2f}',flag=lambda *x:None,go=lambda *x:None,invalidate=invalidate,toast=lambda:None,
+                error=Mock(),historical_panel=Mock(),timedelta=__import__('datetime').timedelta)
+
+
+def run(env):
+    try: exec(PAGE, env)
+    except Stop: pass
+    return env['st'].events
+
+class PreviewFirstTests(unittest.TestCase):
+    def test_exact_serialized_headers_rows_and_blanks(self):
+        rows=[dict(first_name='Ana, María',last_name='NA',gusto_employee_id='000123',title='Server (Primary)',regular_hours='0.00',paycheck_tips='12.34')]
+        frame=preview(rows)
+        self.assertEqual(list(frame.columns),list(ge.GUSTO_COLUMNS))
+        self.assertEqual(frame.to_dict('records'),list(csv.DictReader(StringIO(ge.csv_de_gusto(rows)))))
+        self.assertEqual(frame.iloc[0]['gusto_employee_id'],'000123')
+        self.assertEqual(frame.iloc[0]['cash_tips'],'')
+        self.assertEqual(list(preview([]).columns),list(ge.GUSTO_COLUMNS))
+
+    def test_blockers_do_not_hide_preview_or_open_analysis(self):
+        env=setup(fixture()); events=run(env)
+        tables=[e[1] for e in events if e[0]=='table'];self.assertEqual(len(tables),2)
+        self.assertEqual(list(tables[0].columns),list(ge.GUSTO_COLUMNS))
+        self.assertTrue(any(e[0]=='button' and e[2].get('disabled') and e[1].startswith('Descargar ambos') for e in events))
+        self.assertFalse(any(e[0]=='download' for e in events))
+        self.assertFalse(any(e[0]=='expander' and 'Cuadre' in e[1] for e in events))
+        self.assertLess(next(i for i,e in enumerate(events) if e[0]=='table'),next(i for i,e in enumerate(events) if e[0]=='radio'))
+        self.assertFalse(env['ge'].build.called)
+
+    def test_processed_period_still_displays_both_tables(self):
+        env=setup(complete_fixture(),processed=True); events=run(env)
+        self.assertEqual(sum(e[0]=='table' for e in events),2)
+        self.assertTrue(any(e[0]=='info' and 'ya procesado' in e[1] for e in events))
+        self.assertFalse(any(e[0]=='download' for e in events))
+        env['historical_panel'].assert_not_called()
+
+    def test_automatic_calculation_once_with_ready_inputs(self):
+        env=setup(fixture(),cached=False); events=run(env)
+        env['ge'].build.assert_called_once();env['error'].assert_not_called()
+        self.assertEqual(sum(e[0]=='table' for e in events),2)
+        run(env); env['ge'].build.assert_called_once()
+
+    def test_failed_auto_calculation_does_not_loop(self):
+        env=setup(fixture(),cached=False); env['ge'].build.side_effect=RuntimeError('synthetic')
+        run(env);run(env);env['ge'].build.assert_called_once();env['error'].assert_called_once()
+
+    def test_no_false_preview_if_reports_missing(self):
+        env=setup(fixture(),loaded=False,cached=False); events=run(env)
+        self.assertFalse(any(e[0]=='table' for e in events));env['ge'].build.assert_not_called()
+        self.assertTrue(any(e[0]=='button' and e[1]=='Ir a propinas' for e in events))
+
+if __name__=='__main__': unittest.main()
