@@ -69,9 +69,10 @@ def flag(text,style='neutral'):
     st.markdown(f'<span class="state {style}">{escape(text)}</span>',unsafe_allow_html=True)
 def invalidate(retry=True):
     for k in ('expert_run','expert_approval','expert_approval_at','expert_release_states','expert_release_at'): S.pop(k,None)
-    # Un cambio a propósito (reporte, vínculo, periodo, conexión o Actualizar datos) permite
-    # un cálculo automático más de la vista previa. Al limpiar una corrida que dejó de estar
-    # vigente no (retry=False): así una falla no se vuelve a calcular en cada clic.
+    # Un cambio a propósito (reporte, vínculo, periodo, conexión, Actualizar datos o un
+    # Confirmar nómina que falló) permite un cálculo automático más de la vista previa. Al
+    # limpiar una corrida que dejó de estar vigente no (retry=False): así una falla no se
+    # vuelve a calcular en cada clic.
     if retry: S.pop('expert_preview_attempt',None)
 
 def error(stage,exc):
