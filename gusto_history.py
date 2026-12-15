@@ -17,7 +17,7 @@ def read_processed(client, period, state, company, aliases):
     if state.get('state') != 'processed' or not state.get('payroll_id'):
         raise GustoError('Selecciona una nómina regular procesada e identificada.')
     pid = uuid(state['payroll_id'])
-    data = client.payroll_show(pid)
+    data = client.payroll_show_all(pid)
     pp = data.get('pay_period') or {}
     if (uuid(data.get('uuid') or data.get('payroll_uuid')) != pid
         or uuid(data.get('company_uuid')) != uuid(client.company_uuid)
@@ -56,4 +56,4 @@ def read_processed(client, period, state, company, aliases):
     safe_totals={k:numeric(totals[k]) for k in allowed if isinstance(totals,dict) and totals.get(k) is not None}
     return {'company':company,'period':list(map(str,period)), 'payroll':aliases.id(company,'payroll',pid),
             'check_date':str(state['check']),'employee_count':len(employees),'employees':employees,'concepts':rows,
-            'totals':safe_totals,'completeness':'not_certified','purpose':'historical_read_only'}
+            'totals':safe_totals,'pagination':data.get('_history_pagination'), 'completeness':'pages_traversed' if data.get('_history_pagination') else 'not_certified','purpose':'historical_read_only'}

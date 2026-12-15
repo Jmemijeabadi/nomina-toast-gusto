@@ -41,3 +41,9 @@ gusto-gaslamp/
 
 # Diagnósticos de soporte: seudonimizados, pero contienen importes confidenciales.
 diagnostico_v*_*.json
+
+# Evidencia operativa confidencial, nunca incluir en GitHub.
+diagnostico_workspace_*.json
+historico_gusto_*.json
+conciliacion_*.json
+EmployeeTipTotals*.csv

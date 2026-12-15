@@ -103,7 +103,7 @@ class GustoClient:
         return {**{k: os.environ[k] for k in allowed if k in os.environ},
                 'NO_COLOR': '1', 'GUSTO_CLI_VERSION': CLI_VERSION, 'GUSTO_CLI_AUTO_UPDATE': 'off', 'GUSTO_CLI_FEEDBACK_NUDGE': 'off'}
 
-    def _run(self, *args, company=True, write=False):
+    def _run(self, *args, company=True, write=False, allow_pagination=False):
         if write and self.environment != 'sandbox':
             raise GustoError('Esta versión bloquea escrituras en producción.')
         cmd = [self.binary, '--json', '--env', self.environment, *args]
@@ -136,11 +136,14 @@ class GustoClient:
             code = code if re.fullmatch(r'[a-zA-Z0-9_-]{1,80}', code) else 'unknown'
             # No mostrar stdout, stderr ni el body de Gusto (PII).
             raise GustoError(f'Gusto CLI: {code} (exit {result.returncode}). Revisa token, permisos y versión; no reintentes escrituras a ciegas.')
-        if envelope.get('next'):
+        if envelope.get('next') and not allow_pagination:
             raise GustoError('Respuesta paginada incompleta; no se permite utilizarla.')
         if 'data' not in envelope:
             raise GustoError('Respuesta de Gusto sin data.')
-        return envelope['data']
+        data=envelope['data']
+        if allow_pagination and isinstance(data,dict) and envelope.get('next'):
+            data={**data,'_history_has_next':True}
+        return data
 
     @staticmethod
     def _capture(cmd, env, token=None):
@@ -170,6 +173,10 @@ class GustoClient:
         if not isinstance(data, dict):
             raise GustoError('Formato inesperado de nómina.')
         return data
+
+    def payroll_show_all(self, payroll_uuid):
+        from gusto_history_pages import retrieve
+        return retrieve(self, payroll_uuid)
 
     def employees(self, *, include_identity_hints=False, status='active'):
         if status not in ('active','all'): raise GustoError('Filtro de empleados inválido.')

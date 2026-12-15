@@ -19,6 +19,7 @@ import gusto_export as ge
 import toast_payroll as tp
 import payroll_workspace as w
 import gusto_history as gh
+import gusto_history_compare as hc
 from gusto_debug import Aliases, report as debug_report
 
 st.set_page_config(page_title='Nómina · Tacos El Franc',page_icon='💳',layout='wide',initial_sidebar_state='expanded')
@@ -103,6 +104,50 @@ def verified(period):
         except Exception as e: ui.record_error('mapping_read:'+c,e)
     return found
 
+def fetch_history(period):
+    S.pop('expert_historical_detail',None)
+    failures=refresh_calendar()
+    if failures: raise RuntimeError('Calendario incompleto')
+    hs=w.period_state(S['expert_calendars'],period)
+    a=Aliases(ui.alias_key()); data={}
+    for c in C: data[c]=gh.read_processed(gs.client(c),period,hs[c],c,a)
+    S['expert_historical_detail']={'identity':gs.connection_identity(),'period':period,'data':data}
+    return data
+
+
+def historical_panel(period,run):
+    st.subheader('Conciliación contra nómina procesada')
+    st.caption('Solo lectura. Compara la vista previa, incluidas las propinas de captura manual, sin modificar tarifas ni pagar nuevamente.')
+    cached=S.get('expert_historical_detail',{})
+    if st.button('Consultar histórico y conciliar',key='expert_reconcile_history',type='primary'):
+        try:
+            with st.spinner('Recuperando todas las páginas de Gusto…'): fetch_history(period)
+        except Exception as e:
+            error('historical_payroll',e)
+            if isinstance(e,gs.GustoError): st.warning(str(e))
+        cached=S.get('expert_historical_detail',{})
+    if cached.get('period')!=period or cached.get('identity')!=gs.connection_identity():
+        st.info('Consulta el histórico para comparar esta vista previa.'); return
+    try:
+        compared=hc.compare(run['result'],cached['data'],run.get('rosters',{}),Aliases(ui.alias_key()),period)
+        only=st.checkbox('Mostrar diferencias y pendientes',value=True,key='expert_history_only_issues')
+        for c in C:
+            info=compared[c]; ev=info['evidence']; st.markdown('**'+LABEL[c]+'**')
+            st.write(f"{ev['employees']} registros · {ev['pages'] or 'sin verificar'} páginas · {info['counts'].get('Coincide',0)} conceptos coincidentes")
+            if not ev['complete_pages']: st.error('Histórico parcial: no se puede concluir la conciliación.')
+            if ev['gross_minus_detail'] is not None and abs(float(ev['gross_minus_detail']))>.01:
+                st.warning('Gross pay no cuadra con los importes detallados: '+usd(ev['gross_minus_detail'])+'. Puede incluir PTO u otros conceptos; revisar.')
+            display=[]
+            for r in info['rows']:
+                if only and r['status']=='Coincide': continue
+                display.append({'Empleado':info['names'].get(r['employee']) or r['employee'],'Puesto':info['job_names'].get(r['job']) or (r['job'] or 'Empleado'), 'Concepto':r['concept'],'Unidad':r['unit'],'Calculado':r['calculated'],'Gusto':r['gusto'],'Diferencia':r['delta'],'Estado':r['status']})
+            st.dataframe(display,hide_index=True)
+        safe={c:{k:v for k,v in x.items() if k not in ('names','job_names')} for c,x in compared.items()}
+        st.download_button('Descargar conciliación histórica (JSON)',json.dumps({'schema':'toast-gusto-reconciliation/1','period':list(map(str,period)),'companies':safe,'history':cached['data'],'preview_blockers':bool(w.final_reasons(run['result']))},ensure_ascii=False,indent=2),f'conciliacion_{period[0]}_{period[1]}.json',mime='application/json')
+        st.warning('La coincidencia de conceptos no certifica la nómina: revisa partidas retenidas, diferencias salariales, primas, PTO y clasificación de propinas.')
+    except Exception as e: error('historical_comparison',e)
+
+
 def roster_names(found):
     return {c:{ge.tokens_de_nombre(f"{first} {p.get('lastName','')}") for p in d['people'] for first in (p.get('firstName'),p.get('chosenName')) if first} for c,(_,d,_,_,_) in found.items()}
 
@@ -129,6 +174,15 @@ def person_panel(c,g,found,actor,allow_correction=False):
             flag('TOAST'); st.markdown('**'+(gm.toast_name(t) or 'Sin registro')+'**'); st.caption('Origen de horas y marcajes')
         with right:
             flag('GUSTO'); dest=st.selectbox('Empleado de destino',options,format_func=lambda i:'Seleccionar empleado' if i is None else gm.name(targets[i])+(' · '+ranks[i][1] if i in ranks else ''),key=f'expert_emp_{c}_{g}_{d["revision"]}')
+        history=S.get('expert_historical_detail',{})
+        if history.get('period')==S.get('expert_selected_period') and history.get('identity')==gs.connection_identity() and c in history.get('data',{}):
+            hd=history['data'][c]; aa=Aliases(ui.alias_key())
+            if dest:
+                historical_id=aa.id(c,'gusto',dest)
+                hh=sum(float(r.get('hours') or 0) for r in hd['concepts'] if r['employee']==historical_id and r['group']=='hourly_compensations' and r.get('excluded') is False and r['concept'].strip().casefold() in hc.HOURS)
+                if any(e['employee']==historical_id and e['excluded'] is False for e in hd['employees']):
+                    st.caption(f'Evidencia adicional: el destino figura en el histórico con {fmt(hh)} h. Toast: {fmt(a["people"].get(g,0))} h. No prueba identidad por sí solo.')
+                else: st.caption('El destino no figura en el detalle histórico recuperado; esto no descarta una identidad.')
         if not linked: st.warning('Identidad pendiente. Confirma solamente si es la misma persona y corresponde a esta empresa.')
         if st.button('Confirmar vínculo',type='primary',disabled=not dest or not actor.strip() or not t,key=f'expert_save_emp_{c}_{g}'): save(l,d,store,'employee',g,dest,actor)
         evidence=[]
@@ -201,7 +255,7 @@ if page=='Configuración':
         analysis[c]={**a,'fresh':True,'tips_manager_loaded':c in run.get('reports',{}),'dashboard':summary,'historical_count':len(d.get('historical',[])),'catalog_changes':d.get('catalog_changes'),'issues':pf.period_issues(d,a),'salary':av.salary_audit(d,a),'individual_jobs':d['effective'].get('individual_jobs',{}),'review':pf.reverse_queue(d,tp.load_employee_map(),a)}
     try:
         payload=debug_report(S.get('debug_catalogs_v5',{}),run.get('result'),period,S.get('debug_errors_v5',{}),'managed',stale=True,alias_key=ui.alias_key(),run_period=S.get('debug_run_period_v5'),analysis=analysis)
-        payload['app_version']='Payroll Workspace candidate'; payload['workspace']={'companies_verified':list(analysis),'calendar_states':{c:v['state'] for c,v in w.period_state(S.get('expert_calendars',{}),period).items()},'approval_in_session':bool(S.get('expert_approval')),'result_in_session':bool(run)}
+        payload['app_version']='Payroll Workspace conciliacion historica'; payload['workspace']={'companies_verified':list(analysis),'calendar_states':{c:v['state'] for c,v in w.period_state(S.get('expert_calendars',{}),period).items()},'approval_in_session':bool(S.get('expert_approval')),'result_in_session':bool(run)}
         st.download_button('Descargar diagnóstico técnico',json.dumps(payload,ensure_ascii=False,indent=2,allow_nan=False),f'diagnostico_workspace_{period[0]}_{period[1]}.json',mime='application/json')
     except Exception as e: error('debug_export',e)
     st.caption('Los mapas CSV del repositorio siguen disponibles en V9 para administración. Gusto permanece en solo lectura.')
@@ -231,20 +285,18 @@ if page=='Historial':
             S.pop('expert_historical_detail',None)
             try:
                 with st.spinner('Verificando y consultando ambas empresas…'):
-                    failures=refresh_calendar()
-                    if failures: raise RuntimeError('Calendario incompleto')
-                    hs=w.period_state(S['expert_calendars'],historical)
-                    a=Aliases(ui.alias_key()); result={}
-                    for c in C: result[c]=gh.read_processed(gs.client(c),historical,hs[c],c,a)
-                    S['expert_historical_detail']={'identity':gs.connection_identity(),'period':historical,'data':result}
-            except Exception as e: error('historical_payroll',e)
+                    fetch_history(historical)
+            except Exception as e:
+                error('historical_payroll',e)
+                if isinstance(e,gs.GustoError): st.warning(str(e))
         cached=S.get('expert_historical_detail',{})
         if cached.get('period')==historical and cached.get('identity')==gs.connection_identity():
             result=cached['data']
             for c in C:
                 st.write(f"**{LABEL[c]}** · {result[c]['employee_count']} registros de compensación")
-                st.dataframe(pd.DataFrame(result[c]['concepts']),hide_index=True)
-            st.warning('Evidencia histórica recibida. La integridad de la paginación y la conciliación financiera todavía requieren validación; no es una nómina certificada.')
+                ev=hc.evidence(result[c]); st.write({'Páginas':ev['pages'],'Gross pay':ev['gross'],'Detalle monetario':ev['detail_amount'],'Diferencia':ev['gross_minus_detail']})
+                with st.expander('Detalle '+LABEL[c]): st.dataframe(pd.DataFrame(result[c]['concepts']),hide_index=True)
+            st.warning('Consulta paginada de solo lectura. El recorrido de páginas no certifica por sí solo la integridad financiera.')
             st.download_button('Descargar detalle histórico (JSON)',json.dumps({'schema':'toast-gusto-history/1','period':list(map(str,historical)), 'companies':result},ensure_ascii=False,indent=2),f'historico_gusto_{historical[0]}_{historical[1]}.json',mime='application/json')
             st.caption('Descarga también el diagnóstico del mismo periodo sin cerrar sesión para conservar los mismos identificadores anonimizados. No contiene nombres, datos bancarios ni credenciales.')
     st.stop()
@@ -396,7 +448,7 @@ with st.container(border=True):
                 result['mapping_v4']={k:snapshot[k] for k in ('revisions','templates','issues','cross','identity')}; result['mapping_v4']['period']=tuple(map(str,period))
                 result['gusto_run_audit']=gs.compare_run(result,locations); result['v7_export_blockers']=av.final_blockers(result,True)
                 sig=w.result_signature(period,reports,snapshot['revisions'],identity,result)
-                S['expert_run']={'period':period,'result':result,'revisions':snapshot['revisions'],'identity':identity,'reports':report_hash,'created':now(),'sig':sig}
+                S['expert_run']={'period':period,'result':result,'revisions':snapshot['revisions'],'identity':identity,'reports':report_hash,'created':now(),'sig':sig,'rosters':snapshot['rosters']}
                 S['debug_run_period_v5']=tuple(map(str,period))
         except Exception as e: error('generate',e)
     run=S.get('expert_run'); current=bool(run and ready and run['period']==period and run['revisions']==revisions and run['identity']==identity and run['reports']==report_hash and now()-run['created']<timedelta(minutes=15))
@@ -425,6 +477,10 @@ with st.container(border=True):
             for message in dict.fromkeys([a.get('texto','') for a in result.get('avisos',[])]+list(result.get('warnings') or [])+list(result.get('revisar') or [])):
                 if message: st.write(message)
             if result.get('mapping_v4',{}).get('cross'): st.warning('Posibles relaciones entre LLCs. Valida jornada y reglas de empleador conjunto con el responsable de nómina.'); st.write(result['mapping_v4']['cross'])
+    if all(v['state']=='processed' for v in states.values()):
+        historical_panel(period,run)
+        st.info('Periodo histórico: no se puede aprobar ni exportar para volver a pagar.')
+        st.stop()
     st.subheader('Aprobar y entregar a Gusto')
     signature=run['sig']; actor=st.text_input('Responsable de revisión',value=S.get('expert_operator_saved',''),key='expert_final_actor')
     checked=st.checkbox('Revisé horas, primas, propinas, tarifas, clasificación salarial, avisos y partidas manuales. Entiendo que todavía no se ha pagado.',key='expert_check_'+signature)
