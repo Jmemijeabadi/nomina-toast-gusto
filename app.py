@@ -34,21 +34,11 @@ from datetime import date, timedelta
 import pandas as pd
 import streamlit as st
 
-<<<<<<< HEAD
 import gusto_export
 import gusto_streamlit
-import gusto_mapping_ui
-import gusto_audit_v7
-import gusto_dashboard
 import toast_payroll
 from toast_payroll import (ToastClient, previous_closed_pay_period,
                            resolve_locations)
-=======
-st.set_page_config(page_title='Nómina · Tacos El Franc',page_icon='💳',layout='wide',initial_sidebar_state='expanded')
-S=st.session_state
-C=w.COMPANIES
-LABEL=w.LABEL
->>>>>>> 2eae1adc2d2af580525916da54b65f74907513b9
 
 # Como se llaman las empresas para quien opera. El id de la LLC no le dice nada
 # a nadie que no haya visto el codigo.
@@ -57,7 +47,6 @@ NOMBRE_EMPRESA = {
     "tacos-franc-gaslamp-llc": "Gaslamp",
 }
 
-<<<<<<< HEAD
 # En que orden se muestran los grupos de "Antes de subir": primero lo que mueve
 # dinero de alguien, al final la configuracion.
 ORDEN_DE_GRUPOS = ("cuadre", "a_mano", "alta_en_gusto", "identidad", "tips", "jobs",
@@ -67,28 +56,6 @@ ICONO_GRUPO = {
     "jobs": "🏷️", "turnos": "⏱️", "descansos": "🍽️", "sucursal": "🏪",
     "config": "⚙️",
 }
-=======
-def access():
-    password=secret('APP_PASSWORD')
-    if not password: st.error('Acceso no configurado. Contacta al administrador.'); st.stop()
-    if S.get('expert_access'): return
-    st.title('Nómina · Tacos El Franc')
-    with st.form('expert_login'):
-        value=st.text_input('Contraseña',type='password')
-        if st.form_submit_button('Entrar',type='primary'):
-            if hmac.compare_digest(value.encode(),password.encode()): S['expert_access']=True; st.rerun()
-            else: st.error('Contraseña incorrecta.')
-    st.stop()
-access()
-st.markdown('''<style>
-.block-container{max-width:1440px;padding-top:2rem;padding-bottom:3rem} [data-testid="stSidebar"]{background:#f3f6fb} .navbrand{background:#172b4d;color:white;padding:18px;border-radius:12px;margin-bottom:12px} .navbrand strong{display:block;font-size:1.25rem} .navbrand small{color:#cbd5e1} .workspace-note{color:#475569;font-size:.9rem}
-h1{font-size:2.15rem!important;letter-spacing:-.05em;margin-bottom:0!important}h2{font-size:1.4rem!important;letter-spacing:-.025em}h3{font-size:1.1rem!important}
-[data-testid="stVerticalBlock"]{gap:.65rem}[data-testid="stMetric"]{border:1px solid #e2e8f0;padding:14px;border-radius:10px;background:white}
-[data-testid="stSidebar"]{border-right:1px solid #e2e8f0}.eyebrow{font-size:.73rem;letter-spacing:.12em;text-transform:uppercase;color:#64748b;font-weight:700}
-.state{font-size:.78rem;font-weight:700;padding:4px 9px;border-radius:5px;display:inline-block}.good{color:#166534;background:#dcfce7}.warn{color:#92400e;background:#fef3c7}.bad{color:#991b1b;background:#fee2e2}.neutral{color:#475569;background:#f1f5f9}
-[data-testid="stVerticalBlockBorderWrapper"]{border-radius:12px!important} @media(max-width:700px){.block-container{padding-left:1rem;padding-right:1rem}}
-</style>''',unsafe_allow_html=True)
->>>>>>> 2eae1adc2d2af580525916da54b65f74907513b9
 
 COLUMNAS_CON_DATO = (
     "regular_hours", "overtime_hours", "double_overtime_hours",
@@ -96,7 +63,7 @@ COLUMNAS_CON_DATO = (
     "custom_earning_distributed_service_charges",
 )
 
-st.set_page_config(page_title="Nómina | Toast ↔ Gusto", page_icon="📋", layout="wide", initial_sidebar_state="collapsed")
+st.set_page_config(page_title="Nomina Toast a Gusto", page_icon="💸", layout="wide")
 
 CENTAVO = 0.05          # tolerancia del cierre de cuentas
 HORA_TOLERANCIA = 0.05
@@ -115,7 +82,6 @@ ARCHIVOS_CONFIG = {
 def exigir_acceso() -> None:
     """Candado de la app.
 
-<<<<<<< HEAD
     Las apps de Streamlit Community Cloud son publicas por URL salvo que se
     restrinjan los viewers. Esta muestra horas, sueldos y tips de 72 personas,
     asi que ademas de restringirlos lleva su propia contrasena: si alguien da con
@@ -151,7 +117,6 @@ def exigir_acceso() -> None:
 
 
 exigir_acceso()
-gusto_dashboard.style(st)
 
 
 # Las columnas de la vista previa: como se llaman en pantalla, de que columna del
@@ -491,7 +456,7 @@ def corrida_detenida(resultado: dict) -> bool:
 
     El unico candado: un descuadre que la herramienta NO pudo atribuir.
     """
-    return bool(resultado.get("problems")) or not cierre_cuadra(resultado) or bool(resultado.get("v7_export_blockers"))
+    return bool(resultado.get("problems")) or not cierre_cuadra(resultado)
 
 
 # Avisos informativos que no se pueden quedar en el desplegable cerrado del
@@ -797,277 +762,12 @@ def fechas_del_nombre(nombre: str) -> tuple | None:
 
 # ───────────────────────────── barra lateral ─────────────────────────────
 
-startup_status = st.empty()
 with st.sidebar:
-    st.header("Configuración")
-    st.caption("TEF · Herramientas de administración")
-    gusto_streamlit.calendar_panel()
+    st.header("Estado")
 
     tiene_credenciales = bool(os.environ.get("TOAST_CLIENT_ID")
                               and os.environ.get("TOAST_CLIENT_SECRET"))
     if not tiene_credenciales:
-=======
-def roster_names(found):
-    return {c:{ge.tokens_de_nombre(f"{first} {p.get('lastName','')}") for p in d['people'] for first in (p.get('firstName'),p.get('chosenName')) if first} for c,(_,d,_,_,_) in found.items()}
-
-def save(l,d,store,kind,source,target,actor):
-    invalidate()
-    try: ui._save(store,d,l,kind,source,target,'Verificado por el operador en el centro de nómina',actor,'mapping_snapshot_'+l['company'])
-    except Exception as e: error('mapping_save:'+l['company'],e)
-
-def person_panel(c,g,found,actor,allow_correction=False):
-    l,d,a,store,summary=found[c]; e=d['effective']; people={gm.text(t.get('guid')):t for t in d['people'] if t.get('guid')}; t=people.get(g,{})
-    mapping=e['employees'].get(g,{}); code=mapping.get('gusto_employee_id'); roster=d['roster']; idx={x['uuid']:x for x in roster if gm.active(x)}
-    linked=next((x for x in idx.values() if gm.text(x.get('employee_code'))==code),None) if code else None
-    cases=[r for r in summary['rows'] if r['person']==g]; alias=(Aliases(ui.alias_key()).id(c,'toast',g) or 'sin referencia')[-8:]
-    st.subheader(gm.toast_name(t) or 'Registro sin catálogo'); st.caption(f'{LABEL[c]} · {fmt(a["people"].get(g,0))} horas · Ref. {alias}')
-    if not linked or allow_correction:
-        payable={x['gusto_employee_id'] for x in e['template']}; occupied={v.get('gusto_employee_id') for k,v in e['employees'].items() if k!=g and v.get('gusto_employee_id')}
-        targets={i:x for i,x in idx.items() if gm.text(x.get('employee_code')) in payable and gm.text(x.get('employee_code')) not in occupied}
-        old=tp.load_employee_map().get(g,{})
-        ranked=gm.suggestions(t,roster,old.get('gusto_employee_id') or old.get('gusto_employee_id_propuesto','')) if t else []
-        ranks={i:(score,why) for score,i,why in ranked if i in targets}
-        options=[None]+list(ranks)+sorted(set(targets)-set(ranks),key=lambda i:gm.name(targets[i]).casefold())
-        left,right=st.columns(2)
-        with left:
-            flag('TOAST'); st.markdown('**'+(gm.toast_name(t) or 'Sin registro')+'**'); st.caption('Origen de horas y marcajes')
-        with right:
-            flag('GUSTO'); dest=st.selectbox('Empleado de destino',options,format_func=lambda i:'Seleccionar empleado' if i is None else gm.name(targets[i])+(' · '+ranks[i][1] if i in ranks else ''),key=f'expert_emp_{c}_{g}_{d["revision"]}')
-        if not linked: st.warning('Identidad pendiente. Confirma solamente si es la misma persona y corresponde a esta empresa.')
-        if st.button('Confirmar vínculo',type='primary',disabled=not dest or not actor.strip() or not t,key=f'expert_save_emp_{c}_{g}'): save(l,d,store,'employee',g,dest,actor)
-        evidence=[]
-        for cc,(_,dd,_,_,_) in found.items():
-            for score,x,why in dash.historical_candidates(t,dd.get('historical',[]),old.get('gusto_employee_id','')) if t else []:
-                evidence.append((LABEL[cc],gm.name(x),'Inactivo / onboarding',why))
-            if cc!=c and t:
-                others={x['uuid']:x for x in dd['roster']}
-                for score,i,why in gm.suggestions(t,dd['roster']):
-                    if score>=40: evidence.append((LABEL[cc],gm.name(others[i]),'Otra LLC',why))
-        if evidence:
-            with st.expander('Otras coincidencias (solo investigación)'):
-                st.dataframe(pd.DataFrame(evidence,columns=['Empresa','Empleado','Estado','Evidencia']),hide_index=True)
-                st.caption('No son destinos de pago autorizados para esta sucursal.')
-        if not linked: return
-    else:
-        flag('Identidad vinculada','good'); st.caption('Gusto: '+gm.name(linked))
-    # Keep each case in the same employee workspace, not a separate catalog screen.
-    roles={gm.text(j.get('guid')):gm.text(j.get('title')) for j in d['jobs'] if not j.get('deleted')}
-    for r in cases:
-        j=r['job']; category=r['category']
-        if category=='jobs':
-            st.markdown('**Puesto pendiente · '+r['title']+' · '+fmt(r['hours'])+' h**')
-            allowed={gm.title(x['title']) for x in e['template'] if x['gusto_employee_id']==code}
-            opts={x['uuid']:x for x in linked['jobs'] if gm.title(x['title']) in allowed}
-            dest=st.selectbox('Puesto Gusto',[None]+list(opts),format_func=lambda i:'Seleccionar puesto' if i is None else opts[i]['title']+' · '+str(opts[i].get('rate','?')),key=f'expert_job_{c}_{g}_{j}_{d["revision"]}')
-            if st.button('Confirmar equivalencia',disabled=not dest or j not in roles or not actor.strip(),key=f'expert_job_save_{c}_{g}_{j}'):
-                b=av.binding(g,j,linked['uuid'],dest,'Equivalencia individual revisada')
-                save(l,d,store,b['kind'],b['source'],b['target'],actor)
-        elif category=='wages':
-            st.markdown('**Tarifa por revisar · '+r['title']+' · '+fmt(r['hours'])+' h**')
-            x,y,z=st.columns(3); x.metric('Toast / h',str(r['toast_rate'] or '—')); y.metric('Gusto / h',str(r['gusto_rate'] or '—')); z.metric('Impacto base',usd(r['impact']) if 'Diferencia salarial' in r['flags'] else 'No calculable')
-            st.caption('Corrige la fuente autorizada y analiza nuevamente. No se sustituye una tarifa ni se omite la alerta.')
-        elif category in ('time','unchecked','salaried'):
-            st.warning(dash.LABELS[category]+' · '+fmt(r['hours'])+' h. Verifica marcajes o compensación en el sistema original.')
-    if not cases: st.success('Sin incidencias previas para este registro.')
-
-if not gs.configured(): st.error('La conexión de Gusto no está configurada. Contacta al administrador.'); st.stop()
-if S.get('expert_identity')!=gs.connection_identity():
-    invalidate(); S.pop('expert_calendars',None); S.pop('expert_locations',None); S['mapping_analysis_v6']={}; S['expert_identity']=gs.connection_identity(); S.pop('expert_tip_inputs',None)
-notice=S.pop('mapping_notice_v5',None)
-if notice: st.success('Correspondencia guardada y verificada. Los pendientes se actualizaron.')
-# One persistent navigation surface; only the selected screen is rendered.
-NAV=w.NAVIGATION
-if S.get('expert_nav') not in NAV: S['expert_nav']='Resumen'
-def go(page): S['expert_nav']=page
-with st.sidebar:
-    st.markdown('<div class="navbrand"><small>TACOS EL FRANC</small><strong>Payroll</strong><small>Toast ↔ Gusto</small></div>',unsafe_allow_html=True)
-    page=st.radio('Navegación',list(NAV),key='expert_nav',label_visibility='collapsed')
-    st.divider()
-    side_status=st.empty()
-    st.caption('Gusto: solo lectura · Sin ejecución de pagos')
-    if st.button('Cerrar sesión',key='expert_logout'):
-        S.clear(); st.rerun()
-st.markdown('<div class="eyebrow">Operaciones / Nómina</div>',unsafe_allow_html=True)
-st.title(page)
-st.caption(NAV[page])
-if page=='Configuración':
-    side_status.caption('Administración y soporte')
-    st.subheader('Preferencias y soporte'); st.caption('Las conexiones se administran mediante los Secrets existentes.')
-    S['expert_operator_saved']=st.text_input('Nombre del operador',value=S.get('expert_operator_saved',''),key='expert_config_operator')
-    st.caption('El nombre es declarado, no sustituye autenticación individual. Las conexiones utilizan los Secrets existentes.')
-    if st.button('Actualizar calendario Gusto'):
-        failures=refresh_calendar()
-        if failures: st.warning('Consulta parcial: '+', '.join(failures))
-        else: st.success('Calendario consultado.')
-    run=S.get('expert_run',{}); period=run.get('period') or S.get('expert_selected_period') or tp.previous_closed_pay_period()[:2]
-    analysis={}
-    for c,(_,d,a,_,summary) in verified(period).items():
-        analysis[c]={**a,'fresh':True,'tips_manager_loaded':c in run.get('reports',{}),'dashboard':summary,'historical_count':len(d.get('historical',[])),'catalog_changes':d.get('catalog_changes'),'issues':pf.period_issues(d,a),'salary':av.salary_audit(d,a),'individual_jobs':d['effective'].get('individual_jobs',{}),'review':pf.reverse_queue(d,tp.load_employee_map(),a)}
-    try:
-        payload=debug_report(S.get('debug_catalogs_v5',{}),run.get('result'),period,S.get('debug_errors_v5',{}),'managed',stale=True,alias_key=ui.alias_key(),run_period=S.get('debug_run_period_v5'),analysis=analysis)
-        payload['app_version']='Payroll Workspace candidate'; payload['workspace']={'companies_verified':list(analysis),'calendar_states':{c:v['state'] for c,v in w.period_state(S.get('expert_calendars',{}),period).items()},'approval_in_session':bool(S.get('expert_approval')),'result_in_session':bool(run)}
-        st.download_button('Descargar diagnóstico técnico',json.dumps(payload,ensure_ascii=False,indent=2,allow_nan=False),f'diagnostico_workspace_{period[0]}_{period[1]}.json',mime='application/json')
-    except Exception as e: error('debug_export',e)
-    st.caption('Los mapas CSV del repositorio siguen disponibles en V9 para administración. Gusto permanece en solo lectura.')
-    st.stop()
-if not S.get('expert_calendars'):
-    side_status.info('Calendario pendiente de consultar')
-    if S.get('expert_calendar_errors'): st.warning('No se pudo consultar: '+', '.join(S['expert_calendar_errors']))
-    st.write('Consulta el calendario para identificar el periodo pendiente de pago.')
-    if st.button('Consultar periodos',type='primary'):
-        with st.spinner('Consultando Gusto…'): failures=refresh_calendar()
-        if failures: st.warning('No se pudo consultar: '+', '.join(failures))
-        st.rerun()
-    st.stop()
-cal=S['expert_calendars']; options=w.period_options(cal,closed)
-if S.get('expert_calendar_errors'): st.warning('Consulta parcial: '+', '.join(S['expert_calendar_errors']))
-if page=='Historial':
-    side_status.caption('Consulta de periodos anteriores')
-    st.subheader('Periodos en Gusto'); st.caption('Estado consultado en Gusto. No es un registro de aprobaciones locales.')
-    if st.button('Actualizar historial'): refresh_calendar(); st.rerun()
-    st.dataframe([{'Periodo':f'{a:%d/%m/%Y} – {b:%d/%m/%Y}','Empresa':LABEL[c],'Estado':{'pending':'Pendiente','processed':'Procesada','unknown':'No identificado'}[v['state']],'Cheque':v['check']} for (a,b) in options for c,v in w.period_state(cal,(a,b)).items()],hide_index=True)
-    st.stop()
-if not options: st.warning('No hay periodos cerrados identificados. Actualiza el calendario en Configuración.'); st.stop()
-pending=[p for p in options if w.pending_period(w.period_state(cal,p))]
-preferred=(pending or options)[0]
-if S.get('expert_period') not in options: S['expert_period']=preferred
-pcol,acol=st.columns([3,1],vertical_alignment='bottom')
-with pcol: period=st.selectbox('Periodo de pago',options,format_func=lambda p:f'{p[0]:%d/%m/%Y} – {p[1]:%d/%m/%Y}'+(' · pendiente' if p in pending else ' · histórico / verificar'),key='expert_period')
-if S.get('expert_selected_period')!=period:
-    invalidate(); S.pop('expert_tip_inputs',None)
-    for k in list(S):
-        if k.startswith('workspace_upload_') or k.startswith('workspace_verify_'): S.pop(k,None)
-S['expert_selected_period']=period; states=w.period_state(cal,period)
-with side_status.container():
-    st.caption('PERIODO SELECCIONADO')
-    st.write(f'{period[0]:%d/%m} – {period[1]:%d/%m/%Y}')
-    if w.pending_period(states): flag('Pendiente de preparación','warn')
-    else: flag('Histórico / verificar','neutral')
-with acol:
-    if st.button('Analizar periodo',type='primary',width='stretch'):
-        try:
-            refresh_calendar(); refresh_analysis(period)
-        except Exception as e: error('analysis',e)
-        st.rerun()
-for col,c in zip(st.columns(2),C):
-    with col:
-        v=states[c]; flag(LABEL[c]+' · '+{'pending':'Pendiente','processed':'Procesada','unknown':'No identificado'}[v['state']],{'pending':'good','processed':'neutral','unknown':'warn'}[v['state']]); st.caption('Cheque: '+(v['check'].strftime('%d/%m/%Y') if v['check'] else 'Sin verificar'))
-if not w.pending_period(states): st.info('Modo revisión histórica o calendario no confirmado. Puedes analizar y calcular una vista previa, pero no exportar para pago.')
-found=verified(period)
-if len(found)!=len(C):
-    st.info('Pulsa Analizar periodo para consultar ambas empresas y habilitar esta sección. Los reportes guardados en esta sesión se conservan si no cambias el periodo.')
-    if page!='Resumen': st.button('Ir al resumen',on_click=go,args=('Resumen',))
-    st.stop()
-if page=='Directorio':
-    st.subheader('Directorio y correspondencias'); c=st.selectbox('Empresa',C,format_func=LABEL.get,key='expert_directory_company'); l,d,a,store,_=found[c]
-    rows=gm.employee_queue(d,a['people'],False,include_archived=True)
-    q=st.text_input('Buscar empleado por nombre').casefold().strip(); show_archived=st.checkbox('Incluir registros archivados',value=False); rows=[r for r in rows if q in r['Toast'].casefold() and (show_archived or not r['archived'] or r['GUID Toast'] in a['people'])]
-    if not rows: st.info('Sin resultados.'); st.stop()
-    by={r['GUID Toast']:r for r in rows}; g=st.selectbox('Empleado',list(by),format_func=lambda g:by[g]['Toast']+' · '+by[g]['Estado'])
-    actor=st.text_input('Operador',value=S.get('expert_operator_saved',''),key='expert_directory_actor'); S['expert_operator_saved']=actor
-    person_panel(c,g,found,actor,True)
-    with st.expander('Historial de decisiones'):
-        if st.button('Consultar cambios guardados'):
-            try: st.dataframe(store.history(),hide_index=True)
-            except Exception as e: error('history:'+c,e)
-    st.stop()
-
-summ=dash.combine([v[4] for v in found.values()]); queue=[(c,g,rs) for c in C for g,rs in w.case_people(found[c][4])]
-identity_count=sum(any(r['category']=='identity' for r in rs) for _,_,rs in queue)
-names=roster_names(found)
-inputs=S.setdefault('expert_tip_inputs',{})
-reports,report_errors=w.validate_saved_reports(inputs,period,names)
-issues=list(report_errors)
-revisions={c:v[1]['revision'] for c,v in found.items()}
-identity=gs.connection_identity()
-report_hash={c:r['digest'] for c,r in reports.items()}
-ready=len(reports)==len(C) and not issues and closed(period[1])
-run=S.get('expert_run'); current=bool(run and ready and run['period']==period and run['revisions']==revisions and run['identity']==identity and run['reports']==report_hash and now()-run['created']<timedelta(minutes=15))
-if run and not current: invalidate(); run=None
-if page=='Resumen':
-    stats=st.columns(3)
-    stats[0].metric('Horas trabajadas',fmt(summ['total']))
-    stats[1].metric('Personas por revisar',len(queue))
-    stats[2].metric('Reportes de propinas',f'{len(reports)}/2')
-    st.caption(f'{summ["people"]} registros con actividad · {fmt(summ["flagged"])} h con alertas · {fmt(summ["unverified"])} h sin comparación horaria')
-    st.subheader('Preparar esta nómina')
-    for title,detail,status,tone,target,button in w.next_steps(queue,reports,issues,current,w.final_reasons(run['result']) if current else [],w.pending_period(states)):
-        with st.container(border=True):
-            a,b=st.columns([3,1],vertical_alignment='center')
-            with a:
-                flag(status,tone); st.markdown('**'+title+'**'); st.caption(detail)
-            with b: st.button(button,on_click=go,args=(target,),key='go_'+target,width='stretch',type='primary' if tone in ('bad','warn') else 'secondary')
-    with st.expander('Resumen por sucursal'):
-        st.dataframe([{'Sucursal':LABEL[c],'Horas':fmt(v[4]['total']),'Horas con alertas':fmt(v[4]['flagged']),'Registros con actividad':v[4]['people']} for c,v in found.items()],hide_index=True,width='stretch')
-    st.stop()
-if page=='Propinas':
-    st.subheader('Reportes del periodo')
-    st.caption('Carga y guarda un EmployeeTipTotals CSV de cada sucursal. Los archivos guardados se conservan al navegar en esta sesión, pero no después de cerrarla o cambiar el periodo.')
-    for c in C:
-        with st.container(border=True):
-            st.markdown('**'+LABEL[c]+'**')
-            stored=inputs.get(c)
-            if c in reports: flag('Guardado · '+usd(reports[c]['total']),'good')
-            elif c in report_errors: st.error(report_errors[c])
-            else: flag('Pendiente de guardar','warn')
-            if stored:
-                st.caption(stored['name'])
-                if st.button('Quitar reporte guardado',key='remove_'+c):
-                    inputs.pop(c,None); invalidate(); S['workspace_upload_generation_'+c]=S.get('workspace_upload_generation_'+c,0)+1; st.rerun()
-            f=st.file_uploader('Seleccionar CSV · '+LABEL[c],type=['csv'],key=f'workspace_upload_{c}_{period[0]}_{S.get("workspace_upload_generation_"+c,0)}')
-            if f:
-                raw=f.getvalue(); digest=w.sha256(raw).hexdigest()
-                # A new or invalid selection must never leave an older report eligible for release.
-                if stored and (stored['digest']!=digest or stored['name']!=f.name):
-                    inputs.pop(c,None); invalidate(); stored=None
-                manual=False; candidate=None
-                try: candidate=w.report(f.name,raw,period,c,names)
-                except ValueError as e:
-                    if 'No se pudo reconocer' in str(e):
-                        manual=st.checkbox('Verifiqué la sucursal en Toast',key=f'workspace_verify_{c}_{digest}')
-                        try: candidate=w.report(f.name,raw,period,c,names,manual)
-                        except ValueError as e: st.warning(str(e))
-                    else: st.error(str(e))
-                except Exception: st.error('Reporte inválido. Descárgalo nuevamente.')
-                if candidate and (not stored or c in report_errors):
-                    st.caption('Total del reporte: '+usd(candidate['total']))
-                    if st.button('Guardar reporte',key='store_'+c,type='primary'):
-                        inputs[c]=w.saved_report(f.name,raw,period,c,manual); invalidate(); st.rerun()
-    if issues and 'duplicate' in issues: st.error(report_errors['duplicate'])
-    with st.expander('Dónde descargar el archivo'):
-        st.write('Toast → Reports → Labor → Tip management → By Day. Selecciona las fechas del periodo y exporta EmployeeTipTotals por sucursal.')
-    current_reports,current_errors=w.validate_saved_reports(inputs,period,names)
-    st.button('Continuar a revisión final',on_click=go,args=('Revisar y exportar',),type='primary',disabled=len(current_reports)!=len(C) or bool(current_errors))
-    st.stop()
-if page=='Incidencias':
-    if not queue:
-        st.success('No se encontraron incidencias previas. Todavía falta el cuadre final de la nómina.')
-        st.button('Continuar a propinas',on_click=go,args=('Propinas',),type='primary'); st.stop()
-    filtercol,searchcol=st.columns(2)
-    with filtercol: branch=st.selectbox('Sucursal',['all',*C],format_func=lambda x:'Ambas sucursales' if x=='all' else LABEL[x])
-    with searchcol: query=st.text_input('Buscar empleado').strip().casefold()
-    filtered=[(c,g,rs) for c,g,rs in queue if (branch=='all' or branch==c) and query in rs[0]['name'].casefold()]
-    st.caption(f'{len(filtered)} de {len(queue)} registros por revisar. Las decisiones verificadas se guardan en Neon.')
-    if not filtered: st.info('No hay coincidencias con esos filtros.'); st.stop()
-    choices=[(c,g) for c,g,rs in filtered]; by={(c,g):rs for c,g,rs in filtered}
-    if S.get('expert_case') not in choices: S['expert_case']=choices[0]
-    c,g=st.selectbox('Seleccionar empleado',choices,format_func=lambda k:LABEL[k[0]]+' · '+by[k][0]['name']+' · '+', '.join(dict.fromkeys(dash.LABELS[r['category']] for r in by[k])),key='expert_case')
-    actor=st.text_input('Nombre del operador (para guardar decisiones)',value=S.get('expert_operator_saved',''),key='expert_operator'); S['expert_operator_saved']=actor
-    with st.container(border=True): person_panel(c,g,found,actor)
-    with st.expander('Confirmar varias identidades recomendadas'):
-        b=st.selectbox('Empresa',C,format_func=LABEL.get,key='expert_batch_company'); l,d,a,store,_=found[b]; ui.reverse_panel(store,d,l,a,actor,'mapping_snapshot_'+b)
-    st.stop()
-# Only the review screen renders computation and release controls.
-with st.container(border=True):
-    st.subheader('Calcular vista previa')
-    revisions={c:v[1]['revision'] for c,v in found.items()}; identity=gs.connection_identity(); report_hash={c:r['digest'] for c,r in reports.items()}
-    ready=len(reports)==len(C) and not issues and closed(period[1])
-    if not ready:
-        st.info('Carga y guarda los dos reportes válidos para calcular.')
-        st.button('Ir a propinas',on_click=go,args=('Propinas',))
-    if st.button('Calcular vista previa',type='primary',disabled=not ready,width='stretch'):
-        invalidate()
->>>>>>> 2eae1adc2d2af580525916da54b65f74907513b9
         try:
             os.environ.setdefault("TOAST_CLIENT_ID", st.secrets["TOAST_CLIENT_ID"])
             os.environ.setdefault("TOAST_CLIENT_SECRET", st.secrets["TOAST_CLIENT_SECRET"])
@@ -1078,12 +778,10 @@ with st.container(border=True):
     if tiene_credenciales:
         st.success("Credenciales de Toast cargadas")
     else:
-        startup_status.error("Faltan credenciales de Toast. Abre Configuración para revisar la conexión.")
         st.error("Faltan credenciales de Toast")
         st.caption("Ponlas en `.streamlit/secrets.toml` como TOAST_CLIENT_ID y "
                    "TOAST_CLIENT_SECRET. Ver `secrets.toml.example`.")
         st.stop()
-<<<<<<< HEAD
 
     # Configuracion: los mapeos y los templates vienen en el repo, asi que la app
     # no pide nada. El uploader existe solo para reemplazarlos sin tener que
@@ -1132,7 +830,6 @@ with st.container(border=True):
                 st.caption(f"✅ {nombre}")
 
     if faltan_config:
-        startup_status.error("Faltan archivos de configuración. Abre el menú lateral para revisarlos.")
         st.stop()
     st.divider()
 
@@ -1146,9 +843,8 @@ with st.container(border=True):
             elif not os.path.exists(location["template"]):
                 st.caption(f"falta {location['template']}")
     except Exception as error:
-        startup_status.error("No se pudo conectar con Toast. Abre Configuración para revisar la conexión.")
         st.error("No se pudo hablar con Toast")
-        st.caption("Revisa la conexión de Toast en configuración.")
+        st.code(str(error))
         st.caption("Las credenciales van en Settings > Secrets de Streamlit, sin "
                    "comillas ni espacios. La app ya limpia esos dos casos; si "
                    "sigue fallando, compara las longitudes de arriba con las de "
@@ -1186,34 +882,6 @@ with st.container(border=True):
                                      capture_output=True, text=True, env=entorno,
                                      encoding="utf-8", errors="replace")
         salida = (proceso.stderr or "") + (proceso.stdout or "")
-=======
-    result=run['result']; blockers=w.final_reasons(result)
-    flag('Vista previa con bloqueos' if blockers else 'Cuadre completado · falta aprobación','bad' if blockers else 'good')
-    if blockers:
-        for reason in blockers: st.error(reason)
-    rows=[]
-    for c,fs in result.get('by_company',{}).items():
-        def sumcol(k): return sum(float(f.get(k) or 0) for f in fs)
-        rows.append({'Empresa':LABEL.get(c,c),'Regular':sumcol('regular_hours'),'OT':sumcol('overtime_hours'),'Doble OT':sumcol('double_overtime_hours'),'Primas (h)':sumcol('missed_break_hours'),'Tips cheque':sumcol('paycheck_tips'),'Tips efectivo':sumcol('cash_tips'),'Cargos':sumcol('custom_earning_distributed_service_charges')})
-    st.dataframe(pd.DataFrame(rows),hide_index=True)
-    with st.expander('Cuadre: origen, archivo, retenido y captura manual',expanded=bool(blockers)):
-        st.dataframe([{'Concepto':k,'Origen':v[0],'CSV':v[1],'Retenido / sin destino':v[2],'Manual':v[3],'Diferencia':v[0]-sum(v[1:])} for k,v in w.balance(result).items()],hide_index=True)
-        if result.get('held_back'): st.dataframe(result['held_back'],hide_index=True)
-    with st.expander('Detalle de empleados y archivos'):
-        for c,fs in result.get('by_company',{}).items(): st.write(LABEL.get(c,c)); st.dataframe(fs,hide_index=True)
-    manual=result.get('tips_a_mano_por_renglon') or []; salaried=[s for ss in result.get('gusto_shift_snapshot',{}).values() for s in ss if s.get('salaried')]
-    if manual: st.warning('Captura manual en Gusto pendiente. Estos importes no viajan en el CSV.'); st.dataframe(manual,hide_index=True)
-    if salaried: st.warning('Hay turnos asalariados: valida clasificación, salario del periodo y posibles primas fuera de la comparación horaria.')
-    if result.get('avisos') or result.get('mapping_v4',{}).get('cross'):
-        with st.expander('Avisos y controles adicionales',expanded=True):
-            for a in result.get('avisos',[]): st.write(a.get('texto',''))
-            if result.get('mapping_v4',{}).get('cross'): st.warning('Posibles relaciones entre LLCs. Valida jornada y reglas de empleador conjunto con el responsable de nómina.'); st.write(result['mapping_v4']['cross'])
-    st.subheader('Aprobar y entregar a Gusto')
-    signature=run['sig']; actor=st.text_input('Responsable de revisión',value=S.get('expert_operator_saved',''),key='expert_final_actor')
-    checked=st.checkbox('Revisé horas, primas, propinas, tarifas, clasificación salarial, avisos y partidas manuales. Entiendo que todavía no se ha pagado.',key='expert_check_'+signature)
-    if st.button('Validar estado en Gusto y aprobar',disabled=bool(blockers) or not checked or not actor.strip() or not w.pending_period(states),type='primary'):
-        S.pop('expert_approval',None)
->>>>>>> 2eae1adc2d2af580525916da54b65f74907513b9
         try:
             with open(ruta_resumen, encoding="utf-8") as lector:
                 resumen = json.load(lector)
@@ -1239,35 +907,28 @@ with st.container(border=True):
 
 # ───────────────────────────── paso 1: periodo ─────────────────────────────
 
-st.title("Preparar nómina")
-st.caption("Tacos El Franc · Plaza Bonita y Gaslamp")
-locales = periodos_recientes()
-oficiales = gusto_streamlit.official_options(lambda fin: not periodo_abierto(fin))
-fuente_gusto = "Gusto (periodos cerrados comunes)"
-fuente_local = "Calendario local (respaldo)"
-fuente = fuente_gusto if oficiales else fuente_local
-with st.sidebar:
-    if oficiales or st.session_state.get("gusto_period_source") == fuente_gusto:
-        fuente = st.radio("Fuente del calendario", [fuente_gusto, fuente_local], key="gusto_period_source")
-    else:
-        st.caption("Calendario local. Consulta Gusto para verificar las fechas oficiales.")
-if fuente == fuente_gusto and not oficiales:
-    st.warning("Calendario oficial vencido o no disponible. Consulta Gusto en Configuración o elige el respaldo local explícitamente.")
-    st.stop()
-opciones = oficiales if fuente == fuente_gusto else locales
-period_col, action_col = st.columns([3, 1], vertical_alignment="bottom")
-with period_col:
-    inicio, fin, cheque = st.selectbox("Periodo de nómina", opciones,
-                           format_func=lambda p: f"{fecha_corta(p[0])} al {fecha_corta(p[1], True)} · cheque {fecha_corta(p[2])}",
-                           key="payroll_period_v3")
-with action_col:
-    analyze_slot = st.empty()
+st.title("Nomina: de Toast a Gusto")
+
+gusto_streamlit.calendar_panel()
+
+st.subheader("1. Elige el periodo")
+
+opciones = periodos_recientes()
+etiquetas = [f"{fecha_corta(i)} al {fecha_corta(f, True)}   ·   "
+             f"cheque {fecha_corta(c)}" for i, f, c in opciones]
+elegido = st.selectbox("Periodo de nomina (sabado a viernes)", range(len(opciones)),
+                       format_func=lambda i: etiquetas[i])
+inicio, fin, cheque = opciones[elegido]
+
+columnas = st.columns(3)
+columnas[0].metric("Arranca", fecha_corta(inicio, True))
+columnas[1].metric("Cierra", fecha_corta(fin, True))
+columnas[2].metric("Cheque", fecha_corta(cheque, True))
+
+st.caption(texto_del_periodo_en_curso())
 if periodo_abierto(fin):
-    st.warning("El periodo aún no cierra. No se debe pagar una corrida provisional.")
-st.caption("Calendario oficial Gusto" if fuente == fuente_gusto else "Calendario local · verifica fecha de pago en Gusto")
-summary_slot = st.empty()
-next_slot = st.empty()
-review_tab, tips_tab, result_tab = st.tabs(["1  Revisar incidencias", "2  Cargar propinas", "3  Generar y exportar"])
+    st.warning("Ese periodo todavia no cierra: hay gente checando y las horas se "
+               "van a mover. Espera al cierre.")
 
 
 # ───────────────────────────── paso 2: tips ─────────────────────────────
@@ -1280,619 +941,522 @@ review_tab, tips_tab, result_tab = st.tabs(["1  Revisar incidencias", "2  Cargar
 # se quedaba sin casilla. Paso al aparecer Tacos El Franc - Fresno.
 con_empresa = [l for l in locations if l["configured"]]
 
-with review_tab:
-    managed_mapping = gusto_mapping_ui.panel(get_client(), locations, (inicio, fin),
-                                            summary_slot=summary_slot, analyze_slot=analyze_slot)
-with st.sidebar:
-    debug_slot = st.empty()
+st.subheader("2. Sube los reportes de tips")
+st.caption("En Toast Web: **Reports → Labor → Tip management**, vista **By Day**, "
+           f"con el rango **{inicio:%Y-%m-%d}** a **{fin:%Y-%m-%d}**, una vez por "
+           f"sucursal. **Suelta los archivos aqui juntos:** no importa como se "
+           f"llamen, la herramienta reconoce de que sucursal es cada uno. Si solo "
+           f"tienes el de una sucursal, sube ese y se genera nada mas esa.")
 
-with tips_tab:
-    st.markdown("### Reportes de propinas")
-    st.caption(f"Sube los CSV EmployeeTipTotals de ambas sucursales · {inicio:%d/%m}–{fin:%d/%m}.")
-    with st.expander("¿Dónde descargar los reportes?"):
-        st.markdown("Toast → Reports → Labor → Tip management → By Day. Selecciona el mismo periodo y descarga un CSV por sucursal. La aplicación reconoce la sucursal por el contenido.")
-    # UNA casilla para todos, y la sucursal se reconoce por el CONTENIDO.
-    #
-    # Antes habia una casilla por sucursal y habia que acertar cual archivo iba en
-    # cual. Pero Toast baja el reporte con el MISMO nombre para las dos sucursales —
-    # "EmployeeTipTotals-2026_10_03-2026_10_16.csv", y el navegador le agrega "(1)"
-    # al segundo—, asi que no hay forma de saberlo por el nombre. En una corrida
-    # real del 2026-10-03/16 se cruzaron. Cada reporte trae los nombres de la gente
-    # de su sucursal, y eso si distingue: 100% de coincidencia con la propia contra
-    # 9-31% con la otra.
-    archivos = st.file_uploader("Reportes EmployeeTipTotals", type=["csv"],
-                                accept_multiple_files=True, key="tips_reportes",
-                                label_visibility="collapsed")
+# UNA casilla para todos, y la sucursal se reconoce por el CONTENIDO.
+#
+# Antes habia una casilla por sucursal y habia que acertar cual archivo iba en
+# cual. Pero Toast baja el reporte con el MISMO nombre para las dos sucursales —
+# "EmployeeTipTotals-2026_10_03-2026_10_16.csv", y el navegador le agrega "(1)"
+# al segundo—, asi que no hay forma de saberlo por el nombre. En una corrida
+# real del 2026-10-03/16 se cruzaron. Cada reporte trae los nombres de la gente
+# de su sucursal, y eso si distingue: 100% de coincidencia con la propia contra
+# 9-31% con la otra.
+archivos = st.file_uploader("Reportes EmployeeTipTotals", type=["csv"],
+                            accept_multiple_files=True, key="tips_reportes",
+                            label_visibility="collapsed")
 
-    compania_de = {l["short"]: l["company"] for l in con_empresa}
-    subidos = {}
-    # Archivos que se subieron pero no se pueden usar. Mientras haya uno, no se
-    # genera: con un solo reporte ya se puede generar esa sucursal, y sin este
-    # candado un archivo malo de la otra se quedaba fuera sin que nadie lo notara
-    # —quien subio dos espera dos archivos de Gusto, no uno—.
-    con_problema = []
-    if archivos:
-        plantillas = plantillas_por_sucursal(propios or "")
-        for archivo in archivos:
-            rango = fechas_del_nombre(archivo.name)
-            if rango and rango != (inicio, fin):
-                st.error(f"**{archivo.name}** es del {fecha_corta(rango[0])} al "
-                         f"{fecha_corta(rango[1])}, no del periodo elegido. Bajalo de "
-                         f"nuevo con el rango correcto.")
+compania_de = {l["short"]: l["company"] for l in con_empresa}
+subidos = {}
+# Archivos que se subieron pero no se pueden usar. Mientras haya uno, no se
+# genera: con un solo reporte ya se puede generar esa sucursal, y sin este
+# candado un archivo malo de la otra se quedaba fuera sin que nadie lo notara
+# —quien subio dos espera dos archivos de Gusto, no uno—.
+con_problema = []
+if archivos:
+    plantillas = plantillas_por_sucursal(propios or "")
+    for archivo in archivos:
+        rango = fechas_del_nombre(archivo.name)
+        if rango and rango != (inicio, fin):
+            st.error(f"**{archivo.name}** es del {fecha_corta(rango[0])} al "
+                     f"{fecha_corta(rango[1])}, no del periodo elegido. Bajalo de "
+                     f"nuevo con el rango correcto.")
+            con_problema.append(archivo.name)
+            continue
+        try:
+            filas = gusto_export.load_tip_report(archivo)
+        except Exception as error:
+            st.error(f"**{archivo.name}** no parece un reporte EmployeeTipTotals de "
+                     f"Toast: {error}")
+            con_problema.append(archivo.name)
+            continue
+        finally:
+            archivo.seek(0)        # se vuelve a leer al generar
+
+        coincidencia = gusto_export.coincidencia_por_sucursal(filas, plantillas)
+        sucursal = gusto_export.sucursal_mas_probable(coincidencia)
+        if not sucursal or sucursal not in compania_de:
+            # Sin un ganador claro no se adivina, pero tampoco se deja a la
+            # persona atorada: se le pregunta. Si elige mal, el motor lo vuelve a
+            # revisar y el cuadre lo detiene, asi que no pasa nada en silencio.
+            # Con los datos reales no ocurre: 100% contra 9-31%.
+            st.warning(f"**{archivo.name}**: no pude reconocer solo de que sucursal "
+                       f"es. Dime cual:")
+            opciones = ["—"] + [NOMBRE_EMPRESA.get(compania_de[s], s) for s in compania_de]
+            eleccion = st.selectbox("Sucursal de este archivo", opciones,
+                                    key=f"suc_{archivo.name}_{archivo.size}",
+                                    label_visibility="collapsed")
+            if eleccion == "—":
                 con_problema.append(archivo.name)
                 continue
-            try:
-                filas = gusto_export.load_tip_report(archivo)
-            except Exception as error:
-                st.error(f"**{archivo.name}** no parece un reporte EmployeeTipTotals de "
-                         f"Toast: {error}")
-                con_problema.append(archivo.name)
-                continue
-            finally:
-                archivo.seek(0)        # se vuelve a leer al generar
+            sucursal = next(s for s in compania_de
+                            if NOMBRE_EMPRESA.get(compania_de[s], s) == eleccion)
 
-            coincidencia = gusto_export.coincidencia_por_sucursal(filas, plantillas)
-            sucursal = gusto_export.sucursal_mas_probable(coincidencia)
-            if not sucursal or sucursal not in compania_de:
-                # Sin un ganador claro no se adivina, pero tampoco se deja a la
-                # persona atorada: se le pregunta. Si elige mal, el motor lo vuelve a
-                # revisar y el cuadre lo detiene, asi que no pasa nada en silencio.
-                # Con los datos reales no ocurre: 100% contra 9-31%.
-                st.warning(f"**{archivo.name}**: no pude reconocer solo de que sucursal "
-                           f"es. Dime cual:")
-                opciones = ["—"] + [NOMBRE_EMPRESA.get(compania_de[s], s) for s in compania_de]
-                eleccion = st.selectbox("Sucursal de este archivo", opciones,
-                                        key=f"suc_{archivo.name}_{archivo.size}",
-                                        label_visibility="collapsed")
-                if eleccion == "—":
-                    con_problema.append(archivo.name)
-                    continue
-                sucursal = next(s for s in compania_de
-                                if NOMBRE_EMPRESA.get(compania_de[s], s) == eleccion)
+        compania = compania_de[sucursal]
+        nombre = NOMBRE_EMPRESA.get(compania, sucursal)
+        if compania in subidos:
+            # No se elige uno: pueden ser dos descargas distintas del mismo
+            # reporte y no hay forma de saber cual es la buena.
+            st.error(f"Subiste **dos** reportes de **{nombre}** "
+                     f"({subidos[compania].name} y {archivo.name}). Quita uno. Si "
+                     f"uno de los dos era el de la otra sucursal, bajalo otra vez "
+                     f"de Toast.")
+            con_problema.append(archivo.name)
+            continue
+        subidos[compania] = archivo
+        st.success(f"**{nombre}** ← {archivo.name}")
+        if not rango:
+            st.caption("No pude leer las fechas del nombre; confirma que sea el "
+                       "del periodo correcto.")
 
-            compania = compania_de[sucursal]
-            nombre = NOMBRE_EMPRESA.get(compania, sucursal)
-            if compania in subidos:
-                # No se elige uno: pueden ser dos descargas distintas del mismo
-                # reporte y no hay forma de saber cual es la buena.
-                st.error(f"Subiste **dos** reportes de **{nombre}** "
-                         f"({subidos[compania].name} y {archivo.name}). Quita uno. Si "
-                         f"uno de los dos era el de la otra sucursal, bajalo otra vez "
-                         f"de Toast.")
-                con_problema.append(archivo.name)
-                continue
-            subidos[compania] = archivo
-            st.success(f"**{nombre}** ← {archivo.name}")
-            if not rango:
-                st.caption("No pude leer las fechas del nombre; confirma que sea el "
-                           "del periodo correcto.")
+# Solo se generan las sucursales con su reporte. La que no lo tiene NO sale con
+# los tips en blanco: ese archivo se veria completo, y si alguien lo sube a
+# Gusto esa gente cobra la quincena sin sus tips. Queda pendiente y se dice.
+faltantes = [NOMBRE_EMPRESA.get(l["company"], l["short"]) for l in con_empresa
+             if l["company"] not in subidos]
+if con_problema:
+    st.warning("Quita o corrige los archivos marcados en rojo para poder generar.")
+elif subidos and faltantes:
+    van = [NOMBRE_EMPRESA.get(c, c) for c in sorted(subidos)]
+    st.info(f"Se va a generar solo **{', '.join(van)}**. "
+            f"**{', '.join(faltantes)}** queda pendiente: cuando tengas su "
+            f"reporte, subelo aqui y vuelve a generar.")
 
-    # Solo se generan las sucursales con su reporte. La que no lo tiene NO sale con
-    # los tips en blanco: ese archivo se veria completo, y si alguien lo sube a
-    # Gusto esa gente cobra la quincena sin sus tips. Queda pendiente y se dice.
-    faltantes = [NOMBRE_EMPRESA.get(l["company"], l["short"]) for l in con_empresa
-                 if l["company"] not in subidos]
-    if con_problema:
-        st.warning("Quita o corrige los archivos marcados en rojo para poder generar.")
-    elif subidos and faltantes:
-        van = [NOMBRE_EMPRESA.get(c, c) for c in sorted(subidos)]
-        st.info(f"Se va a generar solo **{', '.join(van)}**. "
-                f"**{', '.join(faltantes)}** queda pendiente: cuando tengas su "
-                f"reporte, subelo aqui y vuelve a generar.")
-
-
-
-    cols = st.columns(max(1, len(con_empresa)))
-    for col, loc in zip(cols, con_empresa):
-        company = loc['company']
-        with col:
-            gusto_dashboard.flag(st, NOMBRE_EMPRESA.get(company, loc['short']) + (' · Recibido' if company in subidos else ' · Falta reporte'), 'green' if company in subidos else 'amber')
 
 # ───────────────────────────── paso 3: generar ─────────────────────────────
 
-with result_tab:
-    st.markdown("### Generar nómina")
-    preflight_ready = not managed_mapping or gusto_mapping_ui.ready_for_period(locations, (inicio, fin), subidos)
-    if not subidos:
-        st.info("Carga los reportes en la pestaña 2 para continuar.")
-    elif con_problema:
-        st.warning("Corrige los reportes de propinas en la pestaña 2.")
-    elif not preflight_ready:
-        st.info("Analiza el periodo antes de generar.")
-    else:
-        st.caption(f"{len(subidos)} de {len(con_empresa)} sucursales con reporte válido. Generar prepara una vista previa; sólo podrás descargar si supera los controles finales.")
-    if st.button("Generar", type="primary", disabled=not subidos or bool(con_problema) or not preflight_ready,
-                 width="stretch"):
-        try:
-            st.session_state.setdefault("debug_errors_v5", {}).pop("generate", None)
-            reportes = {company: gusto_export.load_tip_report(archivo)
-                        for company, archivo in subidos.items()}
-            snapshot = None
-            if managed_mapping:
-                with st.spinner("Validando mapeos persistentes y plantillas actuales…"):
-                    snapshot = gusto_mapping_ui.snapshot(get_client(), locations)
-            with st.spinner("Leyendo Toast y calculando…"):
-                resultado = gusto_export.build(get_client(), inicio, fin, reportes,
-                                               companias=set(subidos), mapping_snapshot=snapshot)
-            if snapshot is not None:
-                if gusto_mapping_ui.current_revisions(locations) != snapshot['revisions']:
-                    raise RuntimeError("Los mapeos cambiaron mientras se calculaba: genera de nuevo")
-                resultado['mapping_v4'] = {k:snapshot[k] for k in ('revisions','templates','issues','cross','identity')}
-                resultado['mapping_v4']['period'] = (str(inicio),str(fin))
-                # An exclusion with actual work must never look like a safe payroll.
-                if resultado.get('excluidos_con_horas'):
-                    resultado['problems'].append('V4: hay registros excluidos con horas trabajadas. Revisa y regenera.')
-            # Los archivos de la corrida se escriben a un temporal para que los
-            # tests de la barra lateral revisen de verdad lo que se genero. Los
-            # escribe la MISMA funcion que usa la linea de comandos. Antes la
-            # pantalla escribia solo los CSV, por su cuenta: faltaba la lista de
-            # retenidos, la prueba que compara contra Toast contaba 0 h retenidas, y
-            # con gente retenida el boton decia en rojo "horas sin explicar".
-            destino = tempfile.mkdtemp(prefix="payroll_")
-            escritos = gusto_export.escribir_corrida(resultado, inicio, fin, destino)
-            st.session_state["dir_csv"] = destino
-            st.session_state["periodo_csv"] = escritos["marca"]
-            st.session_state["resultado"] = resultado
-            st.session_state["debug_run_period_v5"] = (str(inicio),str(fin))
-            st.session_state['mapping_work_index_v5'] = gusto_mapping_ui.work_index(resultado, (inicio, fin))
-            st.session_state["huella"] = huella_de_entradas(inicio, fin, subidos)
-            # La auditoría Gusto es auxiliar: un fallo no destruye una corrida CSV válida.
-            if gusto_streamlit.configured():
-                st.session_state.setdefault("debug_errors_v5", {}).pop("run_audit",None)
-                with st.spinner("Comparando tarifas y catálogo con Gusto…"):
-                    try:
-                        resultado["gusto_run_audit"] = gusto_streamlit.compare_run(resultado, locations)
-                    except Exception as e:
-                        gusto_mapping_ui.record_error("run_audit", e)
-                        resultado["gusto_run_audit"] = {}
-            resultado["v7_export_blockers"] = gusto_audit_v7.final_blockers(resultado, managed_mapping)
-        except Exception as error:
-            gusto_mapping_ui.record_error("generate", error)
-            st.session_state.pop("resultado", None)
-            # Los RuntimeError de la herramienta ya dicen que paso y que hacer; de
-            # cualquier otro error el texto no le sirve a quien corre la nomina.
-            que_paso = (f": {str(error).rstrip('.')}." if isinstance(error, RuntimeError)
-                        else ".")
-            st.error(f"No se pudieron generar los archivos{que_paso} Intentalo otra "
-                     f"vez; si vuelve a pasar, abre el detalle tecnico en Configuracion y "
-                     f"mandalo a quien administra la herramienta.")
+st.subheader("3. Genera los CSV")
 
-            with st.sidebar:
-                with st.expander("Detalle tecnico, para reportar un problema"):
-                    st.code("".join(traceback.format_exception(error)), language="text")
+if st.button("Generar", type="primary", disabled=not subidos or bool(con_problema),
+             width="stretch"):
+    try:
+        reportes = {company: gusto_export.load_tip_report(archivo)
+                    for company, archivo in subidos.items()}
+        with st.spinner("Leyendo Toast y calculando…"):
+            resultado = gusto_export.build(get_client(), inicio, fin, reportes,
+                                           companias=set(subidos))
+        # Los archivos de la corrida se escriben a un temporal para que los
+        # tests de la barra lateral revisen de verdad lo que se genero. Los
+        # escribe la MISMA funcion que usa la linea de comandos. Antes la
+        # pantalla escribia solo los CSV, por su cuenta: faltaba la lista de
+        # retenidos, la prueba que compara contra Toast contaba 0 h retenidas, y
+        # con gente retenida el boton decia en rojo "horas sin explicar".
+        destino = tempfile.mkdtemp(prefix="payroll_")
+        escritos = gusto_export.escribir_corrida(resultado, inicio, fin, destino)
+        st.session_state["dir_csv"] = destino
+        st.session_state["periodo_csv"] = escritos["marca"]
+        st.session_state["resultado"] = resultado
+        st.session_state["huella"] = huella_de_entradas(inicio, fin, subidos)
+    except Exception as error:
+        st.session_state.pop("resultado", None)
+        # Los RuntimeError de la herramienta ya dicen que paso y que hacer; de
+        # cualquier otro error el texto no le sirve a quien corre la nomina.
+        que_paso = (f": {str(error).rstrip('.')}." if isinstance(error, RuntimeError)
+                    else ".")
+        st.error(f"No se pudieron generar los archivos{que_paso} Intentalo otra "
+                 f"vez; si vuelve a pasar, abre el detalle tecnico de abajo y "
+                 f"mandalo a quien administra la herramienta.")
+        # La traza no se pone a la vista: asusta y no dice que hacer.
+        with st.expander("Detalle tecnico, para reportar un problema"):
+            st.code("".join(traceback.format_exception(error)), language="text")
 
-    # El resultado se muestra solo si corresponde a lo que hay en pantalla AHORA.
-    # Antes bastaba con que coincidiera el periodo: si se cambiaba un reporte de
-    # tips y no se volvia a generar, la pantalla seguia mostrando el cuadre y los
-    # archivos de la corrida vieja, y se podia bajar un CSV que no correspondia.
-    resultado = st.session_state.get("resultado")
-    motivo = (motivo_para_volver_a_generar(
-                  resultado, st.session_state.get("huella"),
-                  huella_de_entradas(inicio, fin, subidos),
-                  gusto_export.VERSION_DEL_RESULTADO)
-              if resultado else "")
-    if resultado and not motivo:
-        if bool(resultado.get('mapping_v4')) != managed_mapping:
-            motivo = 'Cambiaste la fuente de mapeos. Genera de nuevo.'
-        elif managed_mapping:
-            try:
-                if (gusto_streamlit.connection_identity() != resultado['mapping_v4'].get('identity')
-                        or gusto_mapping_ui.current_revisions(locations) != resultado['mapping_v4']['revisions']):
-                    motivo = 'Cambió una revisión persistente. Genera de nuevo.'
-            except Exception:
-                motivo = 'No se pudo verificar la revisión de Neon. No descargues una corrida anterior.'
-    if resultado and con_problema:
-        motivo = "Corrige los reportes de propinas y vuelve a generar. La corrida anterior no se puede descargar."
-    vigente = not motivo
-    if resultado and motivo:
-        st.info(motivo)
-    if resultado and vigente:
-        resultado["v7_export_blockers"] = gusto_audit_v7.final_blockers(resultado, managed_mapping)
+# El resultado se muestra solo si corresponde a lo que hay en pantalla AHORA.
+# Antes bastaba con que coincidiera el periodo: si se cambiaba un reporte de
+# tips y no se volvia a generar, la pantalla seguia mostrando el cuadre y los
+# archivos de la corrida vieja, y se podia bajar un CSV que no correspondia.
+resultado = st.session_state.get("resultado")
+motivo = (motivo_para_volver_a_generar(
+              resultado, st.session_state.get("huella"),
+              huella_de_entradas(inicio, fin, subidos),
+              gusto_export.VERSION_DEL_RESULTADO)
+          if resultado else "")
+vigente = not motivo
+if resultado and motivo:
+    st.info(motivo)
+if resultado and vigente:
 
-        # ════════════════════════════════════════════════════════════════════
-        # El orden de esta seccion es el orden en que la persona necesita las
-        # cosas. Antes la descarga estaba en el paso 6 de 7 y el veredicto hasta el
-        # final, debajo de una tabla de cuadre, siete avisos en prosa, la lista de
-        # retenidos, catorce avisos informativos y la salida tecnica. Lo que casi
-        # siempre se necesita —"¿esta bien? dame los archivos"— quedaba enterrado.
-        #
-        #   1. veredicto     ¿se puede subir?
-        #   2. descargas     los dos archivos, ahi mismo
-        #   3. antes de subir  solo lo que pide una decision, agrupado
-        #   4. resumen       una tabla, las dos empresas lado a lado
-        #   5. detalle       todo lo demas, cerrado
-        # ════════════════════════════════════════════════════════════════════
+    # ════════════════════════════════════════════════════════════════════
+    # El orden de esta seccion es el orden en que la persona necesita las
+    # cosas. Antes la descarga estaba en el paso 6 de 7 y el veredicto hasta el
+    # final, debajo de una tabla de cuadre, siete avisos en prosa, la lista de
+    # retenidos, catorce avisos informativos y la salida tecnica. Lo que casi
+    # siempre se necesita —"¿esta bien? dame los archivos"— quedaba enterrado.
+    #
+    #   1. veredicto     ¿se puede subir?
+    #   2. descargas     los dos archivos, ahi mismo
+    #   3. antes de subir  solo lo que pide una decision, agrupado
+    #   4. resumen       una tabla, las dos empresas lado a lado
+    #   5. detalle       todo lo demas, cerrado
+    # ════════════════════════════════════════════════════════════════════
 
-        filas_por_empresa = {c: f for c, f in sorted(resultado["by_company"].items()) if f}
+    filas_por_empresa = {c: f for c, f in sorted(resultado["by_company"].items()) if f}
 
-        # ── el cuadre decide si se puede subir ──
-        tips_rep = resultado.get("tips_reported", 0.0)
-        tips_csv = resultado.get("tips_placed", 0.0)
-        tips_ret = sum(resultado.get("tips_held", {}).values())
-        # Tercer bucket: tips que el pool dejo en cuentas que no son personas. Si no
-        # se resta, la pantalla reporta un hueco que no existe y asusta de gratis.
-        tips_sin_dueno = sum(resultado.get("tips_no_persona", {}).values())
-        # Cuarto: los tips y la gratuity de las empresas donde se capturan a mano
-        # (TIPS_A_MANO). No van al archivo, pero tampoco faltan.
-        tips_a_mano = resultado.get("tips_a_mano", 0.0)
-        a_mano = resultado.get("tips_a_mano_por_renglon") or []
-        horas_ent = resultado.get("hours_reported", 0.0)
-        horas_csv = resultado.get("hours_placed", 0.0)
-        horas_ret = resultado.get("hours_held", 0.0)
-        # La prima tiene su propio cierre: no es parte de las horas trabajadas, y
-        # sin cierre una prima perdida no la detenia nada.
-        prima_ent = resultado.get("premium_reported", 0.0)
-        prima_csv = resultado.get("premium_placed", 0.0)
-        prima_ret = resultado.get("premium_held", 0.0)
-        # Los huecos de la tabla de abajo son los mismos con los que se decide.
-        hueco_horas, hueco_tips, hueco_prima = huecos_del_cierre(resultado)
-        # Lo decide la misma funcion que usa el boton de los tests, para que ese
-        # boton no diga "Todo bien" de una corrida que aqui esta detenida.
-        cuadra = cierre_cuadra(resultado)
-        bloqueado = corrida_detenida(resultado)
+    # ── el cuadre decide si se puede subir ──
+    tips_rep = resultado.get("tips_reported", 0.0)
+    tips_csv = resultado.get("tips_placed", 0.0)
+    tips_ret = sum(resultado.get("tips_held", {}).values())
+    # Tercer bucket: tips que el pool dejo en cuentas que no son personas. Si no
+    # se resta, la pantalla reporta un hueco que no existe y asusta de gratis.
+    tips_sin_dueno = sum(resultado.get("tips_no_persona", {}).values())
+    # Cuarto: los tips y la gratuity de las empresas donde se capturan a mano
+    # (TIPS_A_MANO). No van al archivo, pero tampoco faltan.
+    tips_a_mano = resultado.get("tips_a_mano", 0.0)
+    a_mano = resultado.get("tips_a_mano_por_renglon") or []
+    horas_ent = resultado.get("hours_reported", 0.0)
+    horas_csv = resultado.get("hours_placed", 0.0)
+    horas_ret = resultado.get("hours_held", 0.0)
+    # La prima tiene su propio cierre: no es parte de las horas trabajadas, y
+    # sin cierre una prima perdida no la detenia nada.
+    prima_ent = resultado.get("premium_reported", 0.0)
+    prima_csv = resultado.get("premium_placed", 0.0)
+    prima_ret = resultado.get("premium_held", 0.0)
+    # Los huecos de la tabla de abajo son los mismos con los que se decide.
+    hueco_horas, hueco_tips, hueco_prima = huecos_del_cierre(resultado)
+    # Lo decide la misma funcion que usa el boton de los tests, para que ese
+    # boton no diga "Todo bien" de una corrida que aqui esta detenida.
+    cuadra = cierre_cuadra(resultado)
+    bloqueado = corrida_detenida(resultado)
 
-        # Lo que pide una decision, agrupado por tipo. Sale de los avisos
-        # estructurados, no de leer frases.
-        accion = [a for a in (resultado.get("avisos") or []) if a["nivel"] == "accion"]
-        # El de los turnos tocados despues del cierre se dice arriba, junto al
-        # veredicto, y no se repite en la lista de informativos.
-        aviso_de_tocados = next(
-            (a for a in (resultado.get("avisos") or [])
-             if a["tipo"] == "turnos_tocados_despues_del_cierre"), None)
-        # Los informativos que hay que ver antes de subir salen en "Antes de
-        # subir", a la vista. Con la corrida detenida esa seccion no se pinta, asi
-        # que entonces se quedan con los demas.
-        a_la_vista = ([] if bloqueado else
-                      [a for a in (resultado.get("avisos") or [])
-                       if a["tipo"] in TIPOS_A_LA_VISTA])
-        informativos = [a for a in (resultado.get("avisos") or [])
-                        if a["nivel"] == "informativo" and a is not aviso_de_tocados
-                        and not any(a is visto for visto in a_la_vista)]
-        # Quien trae las horas en otra columna que en Toast, y de ellos, a quien
-        # no se le pudo explicar la diferencia: eso tambien se revisa antes de subir.
-        distintos = resultado.get("reparto_distinto") or []
-        sin_explicar = [e for e in distintos if not e.get("explicado", True)]
+    # Lo que pide una decision, agrupado por tipo. Sale de los avisos
+    # estructurados, no de leer frases.
+    accion = [a for a in (resultado.get("avisos") or []) if a["nivel"] == "accion"]
+    # El de los turnos tocados despues del cierre se dice arriba, junto al
+    # veredicto, y no se repite en la lista de informativos.
+    aviso_de_tocados = next(
+        (a for a in (resultado.get("avisos") or [])
+         if a["tipo"] == "turnos_tocados_despues_del_cierre"), None)
+    # Los informativos que hay que ver antes de subir salen en "Antes de
+    # subir", a la vista. Con la corrida detenida esa seccion no se pinta, asi
+    # que entonces se quedan con los demas.
+    a_la_vista = ([] if bloqueado else
+                  [a for a in (resultado.get("avisos") or [])
+                   if a["tipo"] in TIPOS_A_LA_VISTA])
+    informativos = [a for a in (resultado.get("avisos") or [])
+                    if a["nivel"] == "informativo" and a is not aviso_de_tocados
+                    and not any(a is visto for visto in a_la_vista)]
+    # Quien trae las horas en otra columna que en Toast, y de ellos, a quien
+    # no se le pudo explicar la diferencia: eso tambien se revisa antes de subir.
+    distintos = resultado.get("reparto_distinto") or []
+    sin_explicar = [e for e in distintos if not e.get("explicado", True)]
 
-        # El dinero en renglones de puesto NO primario: todavia no esta comprobado
-        # que Gusto lo acepte ahi, asi que es algo a revisar antes de subir. Es la
-        # misma funcion que usa el diagnostico, para que no vuelvan a contar distinto.
-        secundarios = [
-            (NOMBRE_EMPRESA.get(c, c), f) for c, filas in filas_por_empresa.items()
-            for f in gusto_export.dinero_en_puestos_no_primarios(filas)
-        ]
-        total_secundarios = sum(gusto_export.dinero_del_renglon(f) for _, f in secundarios)
+    # El dinero en renglones de puesto NO primario: todavia no esta comprobado
+    # que Gusto lo acepte ahi, asi que es algo a revisar antes de subir. Es la
+    # misma funcion que usa el diagnostico, para que no vuelvan a contar distinto.
+    secundarios = [
+        (NOMBRE_EMPRESA.get(c, c), f) for c, filas in filas_por_empresa.items()
+        for f in gusto_export.dinero_en_puestos_no_primarios(filas)
+    ]
+    total_secundarios = sum(gusto_export.dinero_del_renglon(f) for _, f in secundarios)
 
-        # Quien no entra al CSV. Se arma aqui, y no dentro del grupo "alta_en_gusto",
-        # porque tambien queda retenido quien SI tiene alta pero cuyas horas no tienen
-        # renglon (aviso del grupo "jobs"). Los avisos remiten a "la lista de
-        # retenidos", y antes esa lista solo salia si ademas habia alguien sin alta:
-        # con una sola persona retenida por su job, su prima no salia junto a su
-        # nombre en ningun lado. Solo PERSONAS: las cuentas de pedidos en linea no
-        # son gente y ya salen en "Tips que no llegan a nadie".
-        no_personas = set(resultado.get("tips_no_persona") or {})
-        retenidos = [h for h in (resultado.get("held_back") or [])
-                     if (h["horas"] > 0.005 or h["tips"] > 0.005
-                         or h.get("prima", 0) > 0.005)
-                     and h["nombre"].strip() not in no_personas]
-        grupos_pendientes = {a["grupo"] for a in accion} | ({"alta_en_gusto"} if retenidos else set())
-        pendientes = (len(grupos_pendientes) + (1 if secundarios else 0)
-                      + len({a["tipo"] for a in a_la_vista})
-                      + (1 if sin_explicar else 0))
+    # Quien no entra al CSV. Se arma aqui, y no dentro del grupo "alta_en_gusto",
+    # porque tambien queda retenido quien SI tiene alta pero cuyas horas no tienen
+    # renglon (aviso del grupo "jobs"). Los avisos remiten a "la lista de
+    # retenidos", y antes esa lista solo salia si ademas habia alguien sin alta:
+    # con una sola persona retenida por su job, su prima no salia junto a su
+    # nombre en ningun lado. Solo PERSONAS: las cuentas de pedidos en linea no
+    # son gente y ya salen en "Tips que no llegan a nadie".
+    no_personas = set(resultado.get("tips_no_persona") or {})
+    retenidos = [h for h in (resultado.get("held_back") or [])
+                 if (h["horas"] > 0.005 or h["tips"] > 0.005
+                     or h.get("prima", 0) > 0.005)
+                 and h["nombre"].strip() not in no_personas]
+    grupos_pendientes = {a["grupo"] for a in accion} | ({"alta_en_gusto"} if retenidos else set())
+    pendientes = (len(grupos_pendientes) + (1 if secundarios else 0)
+                  + len({a["tipo"] for a in a_la_vista})
+                  + (1 if sin_explicar else 0))
 
-        st.divider()
+    st.divider()
 
-        # ── 1. veredicto ──
-        periodo_txt = f"{fecha_corta(inicio)} – {fecha_corta(fin, True)}"
-        leido_en = resultado.get(gusto_export.CLAVE_HORA_DE_LECTURA)
-        nivel, texto = texto_del_veredicto(
-            periodo_txt, bloqueado, cuadra, pendientes, retenidos,
-            lectura=texto_de_lectura(leido_en, len(filas_por_empresa)),
-            archivos=len(filas_por_empresa),
-            horas_excluidas=resultado.get("hours_excluded", 0.0))
-        {"error": st.error, "warning": st.warning, "success": st.success}[nivel](texto)
-        if bloqueado:
-            for problema in resultado["problems"]:
-                st.markdown(f"- {problema}")
-        # Si alguien toco turnos del periodo despues del cierre, un archivo bajado
-        # antes ya no coincide con Toast: se dice aqui, junto a la hora de lectura.
-        if aviso_de_tocados:
-            st.info(aviso_de_tocados["texto"])
+    # ── 1. veredicto ──
+    periodo_txt = f"{fecha_corta(inicio)} – {fecha_corta(fin, True)}"
+    leido_en = resultado.get(gusto_export.CLAVE_HORA_DE_LECTURA)
+    nivel, texto = texto_del_veredicto(
+        periodo_txt, bloqueado, cuadra, pendientes, retenidos,
+        lectura=texto_de_lectura(leido_en, len(filas_por_empresa)),
+        archivos=len(filas_por_empresa),
+        horas_excluidas=resultado.get("hours_excluded", 0.0))
+    {"error": st.error, "warning": st.warning, "success": st.success}[nivel](texto)
+    if bloqueado:
+        for problema in resultado["problems"]:
+            st.markdown(f"- {problema}")
+    # Si alguien toco turnos del periodo despues del cierre, un archivo bajado
+    # antes ya no coincide con Toast: se dice aqui, junto a la hora de lectura.
+    if aviso_de_tocados:
+        st.info(aviso_de_tocados["texto"])
 
-        # Una corrida de una sola sucursal no es la nomina completa, y el veredicto
-        # de arriba no lo dice. Sin esto, "Listos" se lee como "ya acabe".
-        sin_procesar = [NOMBRE_EMPRESA.get(c, c)
-                        for c in resultado.get("companias_sin_procesar") or []]
-        if sin_procesar:
-            hechas = [NOMBRE_EMPRESA.get(c, c) for c in filas_por_empresa]
-            st.info(f"Esta corrida es solo de **{', '.join(hechas) or '—'}**. "
-                    f"**{', '.join(sin_procesar)}** no se genero porque no se subio su "
-                    f"reporte de tips.")
+    # Una corrida de una sola sucursal no es la nomina completa, y el veredicto
+    # de arriba no lo dice. Sin esto, "Listos" se lee como "ya acabe".
+    sin_procesar = [NOMBRE_EMPRESA.get(c, c)
+                    for c in resultado.get("companias_sin_procesar") or []]
+    if sin_procesar:
+        hechas = [NOMBRE_EMPRESA.get(c, c) for c in filas_por_empresa]
+        st.info(f"Esta corrida es solo de **{', '.join(hechas) or '—'}**. "
+                f"**{', '.join(sin_procesar)}** no se genero porque no se subio su "
+                f"reporte de tips.")
 
-        # Verificación auxiliar, antes de descargar. El CSV sigue siendo respaldo;
-        # una discrepancia Gusto no cambia el resultado matemático del motor.
-        if resultado.get('mapping_v4'):
-            info = resultado['mapping_v4']
-            st.caption('Mapeos persistentes · revisiones: '+', '.join(f'{NOMBRE_EMPRESA.get(c,c)}: {r}' for c,r in info['revisions'].items()))
-            if info['issues']:
-                st.warning('Catálogo Gusto incompleto: estos registros no se incorporaron a la plantilla activa. Verifica bajas y horas retenidas.')
-                with st.expander('Ver registros incompletos en Gusto'):
-                    st.dataframe(info['issues'], hide_index=True)
-            if info['cross']:
-                st.warning('Posibles identidades en ambas LLCs; verifica el criterio de joint employers y las confirmaciones del mapa base antes de pagar. No se fusionaron automáticamente.')
-                with st.expander('Ver posibles identidades entre LLCs'):
-                    st.dataframe([{'Posible vínculo': ' / '.join(x)} for x in info['cross']], hide_index=True)
-        gusto_streamlit.run_audit_panel(resultado, locations)
+    # ── 2. descargas ──
+    if not bloqueado and filas_por_empresa:
+        columnas = st.columns(len(filas_por_empresa))
+        for columna, (company, filas) in zip(columnas, filas_por_empresa.items()):
+            nombre = NOMBRE_EMPRESA.get(company, company)
+            suma = lambda col, fs=filas: sum(float(f[col] or 0) for f in fs)
+            personas = len({f["gusto_employee_id"] for f in filas
+                            if any((f[c] or "") for c in COLUMNAS_CON_DATO)})
+            horas = (suma("regular_hours") + suma("overtime_hours")
+                     + suma("double_overtime_hours"))
+            tips = suma("paycheck_tips") + suma("cash_tips")
+            cargos = suma("custom_earning_distributed_service_charges")
+            prima = suma("missed_break_hours")
+            # "$0.00 en tips" se leeria como que nadie tuvo tips.
+            de_tips = ("tips y gratuity a mano" if company in gusto_export.TIPS_A_MANO
+                       else f"{money(tips)} en tips")
+            resumen = f"{personas} personas · {horas:,.2f} h · {de_tips}"
+            if cargos > 0.005:
+                resumen += f" · {money(cargos)} en service charges"
+            if prima > 0.005:
+                resumen += f" · {prima:,.2f} h de break premium"
 
-        if resultado.get("v7_export_blockers"):
-            st.error("Exportación definitiva bloqueada. Corrige las siguientes incidencias y vuelve a generar:")
-            for reason in resultado["v7_export_blockers"]: st.write(reason)
-        # ── 2. descargas ──
-        if not bloqueado and filas_por_empresa:
-            columnas = st.columns(len(filas_por_empresa))
-            for columna, (company, filas) in zip(columnas, filas_por_empresa.items()):
-                nombre = NOMBRE_EMPRESA.get(company, company)
-                suma = lambda col, fs=filas: sum(float(f[col] or 0) for f in fs)
-                personas = len({f["gusto_employee_id"] for f in filas
-                                if any((f[c] or "") for c in COLUMNAS_CON_DATO)})
-                horas = (suma("regular_hours") + suma("overtime_hours")
-                         + suma("double_overtime_hours"))
-                tips = suma("paycheck_tips") + suma("cash_tips")
-                cargos = suma("custom_earning_distributed_service_charges")
-                prima = suma("missed_break_hours")
-                # "$0.00 en tips" se leeria como que nadie tuvo tips.
-                de_tips = ("tips y gratuity a mano" if company in gusto_export.TIPS_A_MANO
-                           else f"{money(tips)} en tips")
-                resumen = f"{personas} personas · {horas:,.2f} h · {de_tips}"
-                if cargos > 0.005:
-                    resumen += f" · {money(cargos)} en service charges"
-                if prima > 0.005:
-                    resumen += f" · {prima:,.2f} h de break premium"
+            # El texto del archivo sale de gusto_export, igual que el archivo
+            # que revisan los tests: lo que se baja es letra por letra lo que
+            # se reviso. El nombre con el que se baja lleva ademas cuando se
+            # leyo Toast, para distinguir dos descargas del mismo periodo.
+            with columna:
+                st.download_button(
+                    f"⬇  {nombre}", data=gusto_export.csv_de_gusto(filas),
+                    file_name=gusto_export.nombre_de_descarga(
+                        company, gusto_export.marca_del_periodo(inicio, fin),
+                        leido_en),
+                    mime="text/csv", type="primary", width="stretch")
+                st.caption(resumen)
+        st.caption("Se suben en **Gusto → Pay → Run payroll → Import payroll "
+                   "data**, un archivo por empresa.")
 
-                # El texto del archivo sale de gusto_export, igual que el archivo
-                # que revisan los tests: lo que se baja es letra por letra lo que
-                # se reviso. El nombre con el que se baja lleva ademas cuando se
-                # leyo Toast, para distinguir dos descargas del mismo periodo.
-                with columna:
-                    st.download_button(
-                        f"⬇  {nombre}", data=gusto_export.csv_de_gusto(filas),
-                        file_name=gusto_export.nombre_de_descarga(
-                            company, gusto_export.marca_del_periodo(inicio, fin),
-                            leido_en),
-                        mime="text/csv", type="primary", width="stretch")
-                    st.caption(resumen)
-            st.caption("Se suben en **Gusto → Pay → Run payroll → Import payroll "
-                       "data**, un archivo por empresa.")
+    # ── 3. antes de subir ──
+    if pendientes and not bloqueado:
+        st.markdown("#### Antes de subir")
 
-        # ── 3. antes de subir ──
-        if pendientes and (not bloqueado or resultado.get("v7_export_blockers")):
-            st.markdown("#### Antes de subir")
+        # Primero lo que no es de ningun grupo y no puede quedar plegado.
+        for a in a_la_vista:
+            st.warning(a["texto"])
+        if sin_explicar:
+            st.warning(TEXTO_DEL_REPARTO_SIN_EXPLICAR.format(quienes=(
+                "1 persona trae" if len(sin_explicar) == 1
+                else f"{len(sin_explicar)} personas traen")))
 
-            # Primero lo que no es de ningun grupo y no puede quedar plegado.
-            for a in a_la_vista:
-                st.warning(a["texto"])
-            if sin_explicar:
-                st.warning(TEXTO_DEL_REPARTO_SIN_EXPLICAR.format(quienes=(
-                    "1 persona trae" if len(sin_explicar) == 1
-                    else f"{len(sin_explicar)} personas traen")))
+        por_grupo = {}
+        for a in accion:
+            por_grupo.setdefault(a["grupo"], []).append(a)
 
-            por_grupo = {}
-            for a in accion:
-                por_grupo.setdefault(a["grupo"], []).append(a)
+        for grupo in ORDEN_DE_GRUPOS:
+            items = por_grupo.get(grupo)
+            if not items and not (grupo == "alta_en_gusto" and retenidos):
+                continue
+            icono = ICONO_GRUPO.get(grupo, "•")
+            titulo = gusto_export.TITULOS_DE_GRUPO.get(grupo, grupo)
 
-            for grupo in ORDEN_DE_GRUPOS:
-                items = por_grupo.get(grupo)
-                if not items and not (grupo == "alta_en_gusto" and retenidos):
-                    continue
-                icono = ICONO_GRUPO.get(grupo, "•")
-                titulo = gusto_export.TITULOS_DE_GRUPO.get(grupo, grupo)
+            if grupo == "alta_en_gusto":
+                # Abierto, no cerrado: es gente que no cobra si nadie lo ve.
+                with st.expander(f"{icono}  {titulo} — "
+                                 f"{etiqueta_de_retenidos(retenidos)}",
+                                 expanded=True):
+                    st.caption(TEXTO_DE_RETENIDOS)
+                    st.dataframe(marco_retenidos(retenidos), hide_index=True,
+                                 width="stretch")
+                continue
 
-                if grupo == "alta_en_gusto":
-                    # Abierto, no cerrado: es gente que no cobra si nadie lo ve.
-                    with st.expander(f"{icono}  {titulo} — "
-                                     f"{etiqueta_de_retenidos(retenidos)}",
-                                     expanded=True):
-                        st.caption(TEXTO_DE_RETENIDOS)
-                        st.dataframe(marco_retenidos(retenidos), hide_index=True,
-                                     width="stretch")
-                    continue
-
-                if grupo == "a_mano":
-                    with st.expander(f"{icono}  {titulo} — {len(a_mano)} renglones · "
-                                     f"{money(tips_a_mano)}"):
-                        for a in items:
-                            st.markdown(f"- {a['texto']}")
-                        st.caption("Capturalos despues de importar el archivo. En el "
-                                   "archivo esas columnas van vacias, asi que volver a "
-                                   "importarlo no borra lo que captures. Los montos son "
-                                   "los del reporte de tips, con el nombre y el puesto "
-                                   "como estan en Gusto. La ultima columna es el total "
-                                   "de cada renglon, su 'Tips and gratuity after "
-                                   "pooling'.")
-                        st.dataframe(marco_a_mano(a_mano).style.format(
-                            "${:,.2f}", subset=_DINERO_A_MANO, na_rep=""),
-                            hide_index=True, width="stretch")
-                    continue
-
-                with st.expander(f"{icono}  {titulo} — {len(items)}",
-                                 expanded=any(a["tipo"] in TIPOS_QUE_ABREN_SU_GRUPO
-                                              for a in items)):
+            if grupo == "a_mano":
+                with st.expander(f"{icono}  {titulo} — {len(a_mano)} renglones · "
+                                 f"{money(tips_a_mano)}"):
                     for a in items:
                         st.markdown(f"- {a['texto']}")
+                    st.caption("Capturalos despues de importar el archivo. En el "
+                               "archivo esas columnas van vacias, asi que volver a "
+                               "importarlo no borra lo que captures. Los montos son "
+                               "los del reporte de tips, con el nombre y el puesto "
+                               "como estan en Gusto. La ultima columna es el total "
+                               "de cada renglon, su 'Tips and gratuity after "
+                               "pooling'.")
+                    st.dataframe(marco_a_mano(a_mano).style.format(
+                        "${:,.2f}", subset=_DINERO_A_MANO, na_rep=""),
+                        hide_index=True, width="stretch")
+                continue
 
-            if secundarios:
-                with st.expander(f"🧾  Dinero en un puesto que no es el principal — "
-                                 f"{len(secundarios)} · {money(total_secundarios)}"):
-                    st.caption("Todavia no esta comprobado que Gusto acepte tips ni "
-                               "service charges en estos renglones. Al subir, revisa "
-                               "en la pantalla de Gusto que cayeron donde dice aqui "
-                               "ANTES de procesar.")
-                    st.dataframe(pd.DataFrame([{
-                        "Empresa": empresa,
-                        "Persona": f"{f['last_name']}, {f['first_name']}",
-                        "Puesto": f["title"],
-                        "Tips cheque": f["paycheck_tips"] or "",
-                        "Tips efectivo": f["cash_tips"] or "",
-                        "Distributed service charges":
-                            f["custom_earning_distributed_service_charges"] or "",
-                    } for empresa, f in secundarios]), hide_index=True,
-                        width="stretch")
-
-        # ── 3b. reparto distinto al de Toast ──
-        # Quien corre la nomina compara el archivo contra Toast columna por
-        # columna. A unas pocas personas no les coincide, y no es un error: aqui
-        # dice a quien, cuanto y por que, para no tener que adivinarlo.
-        if distintos and not bloqueado:
-            st.markdown("#### Reparto distinto al de Toast")
-            st.markdown(("**1 persona** trae" if len(distintos) == 1
-                         else f"**{len(distintos)} personas** traen")
-                        + f" horas en otra columna que en Toast. {TEXTO_DEL_REPARTO}")
-            en_el_archivo = [e for e in distintos if e["donde"] != "a_mano"]
-            se_pagan_a_mano = [e for e in distintos if e["donde"] == "a_mano"]
-            if en_el_archivo:
-                st.dataframe(marco_reparto(en_el_archivo), hide_index=True,
-                             width="stretch")
-            if se_pagan_a_mano:
-                st.caption(TEXTO_DEL_REPARTO_A_MANO)
-                st.dataframe(marco_reparto(se_pagan_a_mano, "A mano"), hide_index=True,
-                             width="stretch")
-            # En la tabla el "por que" se corta a lo ancho de la celda. Aqui va
-            # completo, en texto, que tambien sirve para copiarlo en un correo.
-            with st.expander("La explicacion de cada persona, en texto",
-                             expanded=True):
-                for e in distintos:
-                    nuestro = e.get("archivo") or e["herramienta"]
-                    donde = ("en la lista de pago a mano" if e["donde"] == "a_mano"
-                             else "en el archivo")
-                    st.markdown(
-                        f"- **{e['nombre']}** "
-                        f"({NOMBRE_EMPRESA.get(e['empresa'], e['sucursal'])}): en Toast "
-                        f"{e['toast']['regular']:,.2f} regulares y "
-                        f"{e['toast']['overtime']:,.2f} de overtime; {donde} "
-                        f"{nuestro['regular']:,.2f} regulares, "
-                        f"{nuestro['overtime']:,.2f} de overtime y "
-                        f"{nuestro['doble']:,.2f} dobles. {e['por_que']}")
-
-        # ── 4. asi entra a Gusto ──
-        # La vista previa es la seccion principal, no un detalle escondido: es lo
-        # que la persona revisa antes de subir. Sale de los MISMOS renglones que se
-        # escriben en el CSV, asi que lo que se ve es exactamente lo que entra.
-        if filas_por_empresa:
-            with st.expander("Vista previa de los CSV por sucursal"):
-                st.caption("Un renglon por puesto, con las columnas del archivo que traen "
-                           "datos. Las celdas vacias no tocan nada en Gusto: dejan el "
-                           "valor que ya tenga.")
-                st.caption(LEYENDA_DE_COLUMNAS)
-
-                pestanas = st.tabs([NOMBRE_EMPRESA.get(c, c) for c in filas_por_empresa])
-                for pestana, (company, filas) in zip(pestanas, filas_por_empresa.items()):
-                    with pestana:
-                        if company in gusto_export.TIPS_A_MANO:
-                            st.caption("En esta empresa los tips y la gratuity no van en "
-                                       "el archivo: Tips cheque, Tips efectivo y "
-                                       "Distributed service charges salen vacios y se "
-                                       "capturan a mano en Gusto. La lista esta en "
-                                       "**Antes de subir**.")
-                        con_dato = [f for f in filas
-                                    if any((f[c] or "") for c in COLUMNAS_CON_DATO)]
-                        vacios = len(filas) - len(con_dato)
-                        puestos_efectivo = gusto_export.PUESTOS_CON_EFECTIVO.get(company, set())
-
-                        if puestos_efectivo:
-                            recibe = [f for f in con_dato
-                                      if puesto_limpio(f).lower() in puestos_efectivo]
-                            resto = [f for f in con_dato
-                                     if puesto_limpio(f).lower() not in puestos_efectivo]
-
-                            st.markdown(f"**💵 Reciben tips en efectivo** — "
-                                        f"{', '.join(sorted(p.title() for p in puestos_efectivo))} "
-                                        f"· {len(recibe)} renglones")
-                            tabla_previa(recibe)
-
-                            st.markdown(f"**Solo tips al cheque** — el resto de los puestos "
-                                        f"· {len(resto)} renglones")
-                            # La columna de efectivo se queda aunque normalmente venga
-                            # vacia: quitarla haria INVISIBLE el efectivo que cayera en un
-                            # puesto que no lo recibe, que es justo lo que hay que ver.
-                            tabla_previa(resto, marcar_efectivo=True)
-                        else:
-                            st.caption("En esta empresa nadie recibe tips en efectivo.")
-                            tabla_previa(con_dato, marcar_efectivo=True)
-
-                        st.markdown("**Totales del archivo**")
-                        tabla_totales(filas)
-                        if vacios:
-                            st.caption(f"{vacios} renglon(es) del roster de Gusto vienen "
-                                       f"completamente vacios y no se muestran: no tocan "
-                                       f"nada en Gusto.")
-
-        # ── 5. detalle, todo cerrado ──
-        st.markdown("#### Detalle")
-
-        with st.expander("Como cuadran las cuentas"):
-            st.caption("Todo lo que entra tiene que salir: al CSV, a retenidos, a lo "
-                       "que se captura a mano, o a una cuenta que no es persona. "
-                       "'Sin explicar' debe ser cero.")
-            st.dataframe(pd.DataFrame([
-                {"": "Horas", "Entro": f"{horas_ent:,.2f}", "Al CSV": f"{horas_csv:,.2f}",
-                 "Retenido": f"{horas_ret:,.2f}", "A mano": "", "Sin dueño": "",
-                 "Sin explicar": f"{hueco_horas:,.2f}"},
-                {"": "Tips y service charges", "Entro": money(tips_rep), "Al CSV": money(tips_csv),
-                 "Retenido": money(tips_ret), "A mano": money(tips_a_mano),
-                 "Sin dueño": money(tips_sin_dueno), "Sin explicar": money(hueco_tips)},
-                {"": "Break premium hrs", "Entro": f"{prima_ent:,.2f}",
-                 "Al CSV": f"{prima_csv:,.2f}", "Retenido": f"{prima_ret:,.2f}",
-                 "A mano": "", "Sin dueño": "", "Sin explicar": f"{hueco_prima:,.2f}"},
-            ]), hide_index=True, width="stretch")
-
-        tocados = resultado.get("turnos_tocados_despues_del_cierre") or []
-        if tocados:
-            with st.expander(f"Turnos tocados en Toast despues del cierre "
-                             f"({len(tocados)})"):
-                st.caption("Turnos de este periodo que se crearon o se editaron en "
-                           "Toast despues de que el periodo cerro. Estos archivos ya "
-                           "los traen; un archivo generado antes del cambio, no.")
-                st.dataframe(marco_tocados(tocados), hide_index=True, width="stretch")
-
-        if informativos:
-            # Sin "no cambian nada de lo que se paga": el titulo lo afirmaba de
-            # avisos que adentro decian lo contrario.
-            with st.expander(f"Avisos informativos ({len(informativos)})"):
-                for a in informativos:
+            with st.expander(f"{icono}  {titulo} — {len(items)}",
+                             expanded=any(a["tipo"] in TIPOS_QUE_ABREN_SU_GRUPO
+                                          for a in items)):
+                for a in items:
                     st.markdown(f"- {a['texto']}")
 
-        with st.sidebar:
-            reporte = gusto_export.formatear_diagnostico(resultado, inicio, fin)
-            with st.expander("Diagnostico tecnico — para reportar un problema"):
-                st.caption("Si algo no cuadra, descarga esto y mandalo. Trae conteos y "
-                           "totales y, al final, los avisos, que si llevan nombres de "
-                           "empleados; no trae correos ni telefonos.")
-                st.download_button(
-                    "Descargar el diagnostico", data=reporte,
-                    file_name=(f"diagnostico_{gusto_export.marca_del_periodo(inicio, fin)}"
-                               f"{gusto_export.sufijo_de_lectura(leido_en)}.txt"),
-                    mime="text/plain")
-                st.code(reporte, language="text")
+        if secundarios:
+            with st.expander(f"🧾  Dinero en un puesto que no es el principal — "
+                             f"{len(secundarios)} · {money(total_secundarios)}"):
+                st.caption("Todavia no esta comprobado que Gusto acepte tips ni "
+                           "service charges en estos renglones. Al subir, revisa "
+                           "en la pantalla de Gusto que cayeron donde dice aqui "
+                           "ANTES de procesar.")
+                st.dataframe(pd.DataFrame([{
+                    "Empresa": empresa,
+                    "Persona": f"{f['last_name']}, {f['first_name']}",
+                    "Puesto": f["title"],
+                    "Tips cheque": f["paycheck_tips"] or "",
+                    "Tips efectivo": f["cash_tips"] or "",
+                    "Distributed service charges":
+                        f["custom_earning_distributed_service_charges"] or "",
+                } for empresa, f in secundarios]), hide_index=True,
+                    width="stretch")
 
+    # ── 3b. reparto distinto al de Toast ──
+    # Quien corre la nomina compara el archivo contra Toast columna por
+    # columna. A unas pocas personas no les coincide, y no es un error: aqui
+    # dice a quien, cuanto y por que, para no tener que adivinarlo.
+    if distintos and not bloqueado:
+        st.markdown("#### Reparto distinto al de Toast")
+        st.markdown(("**1 persona** trae" if len(distintos) == 1
+                     else f"**{len(distintos)} personas** traen")
+                    + f" horas en otra columna que en Toast. {TEXTO_DEL_REPARTO}")
+        en_el_archivo = [e for e in distintos if e["donde"] != "a_mano"]
+        se_pagan_a_mano = [e for e in distintos if e["donde"] == "a_mano"]
+        if en_el_archivo:
+            st.dataframe(marco_reparto(en_el_archivo), hide_index=True,
+                         width="stretch")
+        if se_pagan_a_mano:
+            st.caption(TEXTO_DEL_REPARTO_A_MANO)
+            st.dataframe(marco_reparto(se_pagan_a_mano, "A mano"), hide_index=True,
+                         width="stretch")
+        # En la tabla el "por que" se corta a lo ancho de la celda. Aqui va
+        # completo, en texto, que tambien sirve para copiarlo en un correo.
+        with st.expander("La explicacion de cada persona, en texto",
+                         expanded=True):
+            for e in distintos:
+                nuestro = e.get("archivo") or e["herramienta"]
+                donde = ("en la lista de pago a mano" if e["donde"] == "a_mano"
+                         else "en el archivo")
+                st.markdown(
+                    f"- **{e['nombre']}** "
+                    f"({NOMBRE_EMPRESA.get(e['empresa'], e['sucursal'])}): en Toast "
+                    f"{e['toast']['regular']:,.2f} regulares y "
+                    f"{e['toast']['overtime']:,.2f} de overtime; {donde} "
+                    f"{nuestro['regular']:,.2f} regulares, "
+                    f"{nuestro['overtime']:,.2f} de overtime y "
+                    f"{nuestro['doble']:,.2f} dobles. {e['por_que']}")
+
+    # ── 4. asi entra a Gusto ──
+    # La vista previa es la seccion principal, no un detalle escondido: es lo
+    # que la persona revisa antes de subir. Sale de los MISMOS renglones que se
+    # escriben en el CSV, asi que lo que se ve es exactamente lo que entra.
+    if filas_por_empresa:
+        st.markdown("#### Asi entra a Gusto")
+        st.caption("Un renglon por puesto, con las columnas del archivo que traen "
+                   "datos. Las celdas vacias no tocan nada en Gusto: dejan el "
+                   "valor que ya tenga.")
+        st.caption(LEYENDA_DE_COLUMNAS)
+
+        pestanas = st.tabs([NOMBRE_EMPRESA.get(c, c) for c in filas_por_empresa])
+        for pestana, (company, filas) in zip(pestanas, filas_por_empresa.items()):
+            with pestana:
+                if company in gusto_export.TIPS_A_MANO:
+                    st.caption("En esta empresa los tips y la gratuity no van en "
+                               "el archivo: Tips cheque, Tips efectivo y "
+                               "Distributed service charges salen vacios y se "
+                               "capturan a mano en Gusto. La lista esta en "
+                               "**Antes de subir**.")
+                con_dato = [f for f in filas
+                            if any((f[c] or "") for c in COLUMNAS_CON_DATO)]
+                vacios = len(filas) - len(con_dato)
+                puestos_efectivo = gusto_export.PUESTOS_CON_EFECTIVO.get(company, set())
+
+                if puestos_efectivo:
+                    recibe = [f for f in con_dato
+                              if puesto_limpio(f).lower() in puestos_efectivo]
+                    resto = [f for f in con_dato
+                             if puesto_limpio(f).lower() not in puestos_efectivo]
+
+                    st.markdown(f"**💵 Reciben tips en efectivo** — "
+                                f"{', '.join(sorted(p.title() for p in puestos_efectivo))} "
+                                f"· {len(recibe)} renglones")
+                    tabla_previa(recibe)
+
+                    st.markdown(f"**Solo tips al cheque** — el resto de los puestos "
+                                f"· {len(resto)} renglones")
+                    # La columna de efectivo se queda aunque normalmente venga
+                    # vacia: quitarla haria INVISIBLE el efectivo que cayera en un
+                    # puesto que no lo recibe, que es justo lo que hay que ver.
+                    tabla_previa(resto, marcar_efectivo=True)
+                else:
+                    st.caption("En esta empresa nadie recibe tips en efectivo.")
+                    tabla_previa(con_dato, marcar_efectivo=True)
+
+                st.markdown("**Totales del archivo**")
+                tabla_totales(filas)
+                if vacios:
+                    st.caption(f"{vacios} renglon(es) del roster de Gusto vienen "
+                               f"completamente vacios y no se muestran: no tocan "
+                               f"nada en Gusto.")
+
+    # ── 5. detalle, todo cerrado ──
+    st.markdown("#### Detalle")
+
+    with st.expander("Como cuadran las cuentas"):
+        st.caption("Todo lo que entra tiene que salir: al CSV, a retenidos, a lo "
+                   "que se captura a mano, o a una cuenta que no es persona. "
+                   "'Sin explicar' debe ser cero.")
+        st.dataframe(pd.DataFrame([
+            {"": "Horas", "Entro": f"{horas_ent:,.2f}", "Al CSV": f"{horas_csv:,.2f}",
+             "Retenido": f"{horas_ret:,.2f}", "A mano": "", "Sin dueño": "",
+             "Sin explicar": f"{hueco_horas:,.2f}"},
+            {"": "Tips y service charges", "Entro": money(tips_rep), "Al CSV": money(tips_csv),
+             "Retenido": money(tips_ret), "A mano": money(tips_a_mano),
+             "Sin dueño": money(tips_sin_dueno), "Sin explicar": money(hueco_tips)},
+            {"": "Break premium hrs", "Entro": f"{prima_ent:,.2f}",
+             "Al CSV": f"{prima_csv:,.2f}", "Retenido": f"{prima_ret:,.2f}",
+             "A mano": "", "Sin dueño": "", "Sin explicar": f"{hueco_prima:,.2f}"},
+        ]), hide_index=True, width="stretch")
+
+    tocados = resultado.get("turnos_tocados_despues_del_cierre") or []
+    if tocados:
+        with st.expander(f"Turnos tocados en Toast despues del cierre "
+                         f"({len(tocados)})"):
+            st.caption("Turnos de este periodo que se crearon o se editaron en "
+                       "Toast despues de que el periodo cerro. Estos archivos ya "
+                       "los traen; un archivo generado antes del cambio, no.")
+            st.dataframe(marco_tocados(tocados), hide_index=True, width="stretch")
+
+    if informativos:
+        # Sin "no cambian nada de lo que se paga": el titulo lo afirmaba de
+        # avisos que adentro decian lo contrario.
+        with st.expander(f"Avisos informativos ({len(informativos)})"):
+            for a in informativos:
+                st.markdown(f"- {a['texto']}")
+
+    reporte = gusto_export.formatear_diagnostico(resultado, inicio, fin)
+    with st.expander("Diagnostico tecnico — para reportar un problema"):
+        st.caption("Si algo no cuadra, descarga esto y mandalo. Trae conteos y "
+                   "totales y, al final, los avisos, que si llevan nombres de "
+                   "empleados; no trae correos ni telefonos.")
+        st.download_button(
+            "Descargar el diagnostico", data=reporte,
+            file_name=(f"diagnostico_{gusto_export.marca_del_periodo(inicio, fin)}"
+                       f"{gusto_export.sufijo_de_lectura(leido_en)}.txt"),
+            mime="text/plain")
+        st.code(reporte, language="text")
 
 
 # Integración opcional: mantiene el flujo original de CSV.
 if resultado and vigente and not con_problema:
-    with st.sidebar:
-        gusto_streamlit.render(resultado, inicio, fin, corrida_detenida(resultado),
-                               periodo_abierto(fin), NOMBRE_EMPRESA)
-
-# Support download remains in the collapsed settings menu, including failed runs.
-if gusto_streamlit.configured():
-    with debug_slot.container():
-        gusto_mapping_ui.debug_panel(resultado, (inicio, fin), managed_mapping, stale=not vigente, tips_loaded=set(subidos) if not con_problema else ())
-
-with next_slot.container():
-    if managed_mapping:
-        analysis_ok = gusto_mapping_ui.ready_for_period(locations, (inicio, fin), {l['company'] for l in con_empresa})
-    else:
-        analysis_ok = True
-    nivel, mensaje = gusto_dashboard.workflow_status(
-        analyzed=analysis_ok, tips_count=len(subidos), missing_reports=bool(faltantes),
-        invalid_reports=bool(con_problema), result_current=bool(resultado and vigente),
-        blocked=bool(resultado and vigente and corrida_detenida(resultado)))
-    getattr(st,nivel)(mensaje)
+    gusto_streamlit.render(resultado, inicio, fin, corrida_detenida(resultado),
+                           periodo_abierto(fin), NOMBRE_EMPRESA)

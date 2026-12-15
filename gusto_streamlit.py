@@ -3,10 +3,7 @@ import os
 from uuid import uuid4
 import streamlit as st
 from gusto_client import GustoClient, GustoError, cli_binary
-from datetime import date, timedelta, datetime, timezone
-import gusto_reconcile as reconcile
-import toast_payroll
-import gusto_export
+from datetime import date, timedelta
 from gusto_vault import Vault
 from gusto_sync import (audit, target_rows, select_payroll, plan, verify, fingerprint,
                         amount, FIELDS, UNSUPPORTED)
@@ -68,164 +65,12 @@ def calendar_panel():
                 except Exception as exc:
                     summaries.append({'Empresa':suffix,'Conexión':str(exc) if isinstance(exc,GustoError) else 'Error de consulta'})
             st.session_state['gusto_calendar_result'] = (summaries,calendars)
-            st.session_state['gusto_calendar_time'] = datetime.now(timezone.utc)
-            st.session_state['gusto_calendar_identity'] = connection_identity()
         if 'gusto_calendar_result' in st.session_state:
             summaries, calendars = st.session_state['gusto_calendar_result']
             st.dataframe(summaries,hide_index=True)
             if calendars:
                 st.dataframe(calendars,hide_index=True)
-                st.caption('Calendario oficial de consulta: puedes seleccionar un periodo cerrado común a ambas empresas en el paso 1. No prepara nóminas.')
-
-
-def connection_identity():
-    return (str(setting('GUSTO_ENVIRONMENT', 'sandbox')),
-            *(str(setting(f'GUSTO_COMPANY_UUID_{suffix}')) for suffix in COMPANIES.values()))
-
-
-def official_options(closed):
-    if not configured() or st.session_state.get('gusto_calendar_identity') != connection_identity():
-        return []
-    when = st.session_state.get('gusto_calendar_time')
-    if not when or datetime.now(timezone.utc) - when > timedelta(minutes=30):
-        return []
-    summaries, calendars = st.session_state.get('gusto_calendar_result', ([], []))
-    if len(summaries) != len(COMPANIES) or any(r.get('Conexión') != 'OK' for r in summaries):
-        return []
-    return reconcile.common_periods(calendars, list(COMPANIES.values()), closed)
-
-
-def catalog_panel(toast, locations):
-    if not configured():
-        return
-    with st.expander('Conciliación de catálogo — empleados y puestos Toast / Gusto', expanded=False):
-        st.caption('Consulta en vivo y compara con los mapas y plantillas actuales. No confirma identidades por nombre ni modifica archivos. Un activo de Gusto sin correspondencia puede ser un alta, un cambio de nombre o un registro no mapeado; no se interpreta como baja.')
-        try:
-            config = fingerprint([connection_identity(), toast_payroll.load_employee_map(),
-                                  sorted((str(k),v) for k,v in gusto_export.confirmed_job_map().items()),
-                                  [(l['guid'], l['company'], gusto_export.load_template(l['template']))
-                                   for l in locations if l['configured'] and l['company'] in COMPANIES]])
-        except Exception:
-            st.warning('No se pudieron leer los mapas / plantillas para la conciliación. Revisa la configuración.')
-            return
-        key = 'gusto_catalog_v3'
-        if st.session_state.get(key, {}).get('config') != config:
-            st.session_state.pop(key, None)
-        if st.button('Comparar catálogos actuales de Toast y Gusto', key='gusto_catalog_compare'):
-            result = {'config':config, 'companies':{}, 'time':datetime.now(timezone.utc).isoformat()}
-            for location in locations:
-                company = location['company']
-                if not location['configured'] or company not in COMPANIES:
-                    continue
-                try:
-                    with st.spinner(f'Conciliando {COMPANIES[company]}…'):
-                        employees = client(company).employees()
-                        template = gusto_export.load_template(location['template'])
-                        reports, missing = reconcile.catalog(template, employees)
-                        toast_reports, missing_toast = reconcile.toast_roster(
-                            toast.get_employees(location['guid']), toast_payroll.load_employee_map(),
-                            location['short'], employees)
-                        job_reports = reconcile.job_catalog(toast.get_jobs(location['guid']),
-                            gusto_export.confirmed_job_map(), location['short'], employees, gusto_export.norm)
-                    result['companies'][location['guid']] = {'company':company, 'reports':reports,
-                        'missing':missing,'toast':toast_reports,'missing_toast':missing_toast,'jobs':job_reports}
-                except Exception as exc:
-                    result['companies'][location['guid']] = {'company':company,
-                        'error':str(exc) if isinstance(exc,GustoError) else 'Consulta incompleta de Toast/Gusto; no se puede validar el catálogo.'}
-            st.session_state[key] = result
-        state = st.session_state.get(key)
-        if state:
-            st.caption('Instantánea de consulta UTC: ' + state['time'] + '. Actualiza después de cambios en Gusto o Toast.')
-            if not state['companies']:
-                st.warning('No hay sucursales configuradas para comparar.')
-            only_issues = st.checkbox('Mostrar sólo discrepancias', value=True, key='gusto_catalog_issues')
-            for r in state['companies'].values():
-                st.markdown('**' + COMPANIES[r['company']] + '**')
-                if 'error' in r:
-                    st.warning(r['error'])
-                    continue
-                for label, field in [('Empleados Toast y mapa','toast'),('Activos Gusto sin mapa validado','missing_toast'),
-                                      ('Filas de plantilla','reports'),('Puestos Gusto sin fila validada','missing'),
-                                      ('Catálogo de puestos Toast','jobs')]:
-                    rows = r[field]
-                    issues = [x for x in rows if x.get('Estado') != 'OK']
-                    st.caption(f'{label}: {len(rows)} registros / {len(issues)} por revisar')
-                    visible = issues if only_issues else rows
-                    if visible:
-                        st.dataframe(visible, hide_index=True, width='stretch')
-
-
-def compare_run(result, locations):
-    """Live Gusto comparison against the exact Toast snapshot used by the engine."""
-    summary = {}
-    if not configured():
-        return summary
-    for location in locations:
-        company = location['company']
-        if company not in COMPANIES or company not in result.get('by_company', {}):
-            continue
-        try:
-            employees = client(company).employees()
-            dynamic = result.get('mapping_v4', {}).get('templates', {})
-            template = dynamic.get(company) if company in dynamic else gusto_export.load_template(location['template'])
-            reports, missing = reconcile.catalog(template, employees)
-            shifts = result.get('gusto_shift_snapshot', {}).get(company, [])
-            salary = reconcile.shift_rates(shifts, employees, template)
-            summary[company] = {'reports':reports,'missing':missing,'salary':salary,
-                                'time':datetime.now(timezone.utc).isoformat(),
-                                'identity':connection_identity()}
-        except Exception as exc:
-            summary[company] = {'error':str(exc) if isinstance(exc,GustoError) else 'No se pudo validar esta corrida contra Gusto.'}
-    return summary
-
-
-def run_audit_panel(result, locations):
-    if not configured():
-        return
-    with st.expander('Detalle de auditoría salarial final', expanded=False):
-        st.caption('Compara los turnos originales usados por el motor con la compensación actual de Gusto cuando su fecha de vigencia cubre el turno. No reconstruye un historial salarial completo. No modifica el cálculo, los CSV ni las primas. Revisa diferencias antes de pagar.')
-        if st.button('Actualizar conciliación de esta corrida', key='gusto_refresh_run'):
-            with st.spinner('Consultando Gusto…'):
-                result['gusto_run_audit'] = compare_run(result, locations)
-            import gusto_audit_v7
-            result['v7_export_blockers'] = gusto_audit_v7.final_blockers(result, bool(result.get('mapping_v4')))
-            st.rerun()
-        data = result.get('gusto_run_audit', {})
-        if not data:
-            st.warning('Sin verificación salarial de Gusto para esta corrida. Actualiza para comparar.')
-            return
-        only_issues = st.checkbox('Mostrar sólo diferencias y pendientes', value=True, key='gusto_run_issues')
-        for company, info in data.items():
-            st.markdown('**' + COMPANIES[company] + '**')
-            if 'error' in info:
-                st.warning(info['error'] + ' CSV de respaldo sigue disponible; no equivale a conciliación exitosa.')
-                continue
-            if info.get('identity') != connection_identity():
-                st.warning('Cambió la configuración Gusto. Actualiza la conciliación.')
-                continue
-            rates = info['salary']
-            issues = [r for r in rates if r['Estado'] != 'OK']
-            differences = sum(r['Estado'] == 'Diferencia salarial' for r in rates)
-            cols = st.columns(3)
-            cols[0].metric('Turnos comparados',len(rates)-len(issues)+differences)
-            cols[1].metric('Diferencias salariales',differences)
-            cols[2].metric('Turnos sin verificar',len(issues)-differences)
-            st.caption('Consulta Gusto UTC: '+info['time'])
-            if not rates:
-                st.info('Sin turnos en la instantánea; no se confirma cobertura salarial.')
-            elif issues:
-                st.warning('Hay diferencias o turnos sin verificar. Revisión humana necesaria; no se corrigen automáticamente.')
-            else:
-                st.success('Las tarifas comparables coinciden en todos los turnos de esta instantánea.')
-            visible = issues if only_issues else rates
-            if visible:
-                st.dataframe([{k:v for k,v in r.items() if k not in ('GUID Toast','GUID puesto Toast','UUID empleado Gusto','UUID puesto Gusto')} for r in visible], hide_index=True, width='stretch')
-            missing = info['missing']
-            template_issues = [r for r in info['reports'] if r['Estado'] != 'OK']
-            if missing or template_issues:
-                st.warning('La plantilla no coincide completamente con el catálogo activo de Gusto.')
-                if missing: st.dataframe(missing, hide_index=True, width='stretch')
-                if template_issues: st.dataframe(template_issues, hide_index=True, width='stretch')
+                st.caption('Calendario informativo: compara con el periodo seleccionado abajo. No cambia fechas ni prepara nóminas.')
 
 
 def relevant(rows):

@@ -38,6 +38,3 @@ credentials.toml
 .gusto/
 gusto-bonita/
 gusto-gaslamp/
-
-# Diagnósticos de soporte: seudonimizados, pero contienen importes confidenciales.
-diagnostico_v*_*.json
