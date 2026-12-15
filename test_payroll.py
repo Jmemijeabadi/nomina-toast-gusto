@@ -2010,7 +2010,8 @@ class TestLosArchivosDeLaCorrida(ConEscenario):
 
     def test_la_pantalla_no_arma_archivos_por_su_cuenta(self):
         fuente = fuente_de("app.py")
-        self.assertIn("ge.csv_de_gusto(result['by_company'][c])", fuente)
+        self.assertIn("delivery.delivery_zip(result,period)", fuente)
+        self.assertIn("ge.csv_de_gusto(rows)", fuente_de("payroll_delivery.py"))
         self.assertNotIn("DictWriter", fuente)
 
 

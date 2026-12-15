@@ -60,6 +60,6 @@ class WorkflowV9Tests(TestCase):
 
     def test_existing_export_guard_remains(self):
         source=(ROOT/'app.py').read_text()
-        self.assertIn('w.final_reasons(result,complete_csv=True)',source)
+        self.assertIn('w.final_reasons(result,complete_csv=True,with_warnings=True)',source)
         self.assertIn('w.release_reasons(',source)
         self.assertIn('if not reasons:',source)

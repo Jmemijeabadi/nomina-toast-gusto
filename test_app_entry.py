@@ -33,15 +33,15 @@ class SingleEntryTests(unittest.TestCase):
                   and ast.unparse(n.test) == 'not reasons']
         self.assertEqual(len(guards), 1)
         downloads = calls(TREE, 'st', 'download_button')
-        csv_downloads = [n for n in downloads if any(k.arg == 'mime' and isinstance(k.value, ast.Constant)
-                         and k.value.value == 'text/csv' for k in n.keywords)]
+        csv_downloads = [n for n in downloads if calls(n, 'delivery', 'delivery_zip')]
         self.assertEqual(len(csv_downloads), 1)
         self.assertIn(csv_downloads[0], calls(guards[0], 'st', 'download_button'))
-        self.assertTrue(calls(csv_downloads[0], 'ge', 'csv_de_gusto'))
+        self.assertFalse(any(k.arg == 'mime' and isinstance(k.value, ast.Constant) and k.value.value == 'text/csv' for n in downloads for k in n.keywords))
         gate = calls(TREE, 'w', 'release_reasons')
         self.assertEqual(len(gate), 1)
         self.assertTrue(any(k.arg == 'complete_csv' and isinstance(k.value, ast.Constant)
                             and k.value.value is True for k in gate[0].keywords))
+        self.assertTrue(any(k.arg == 'with_warnings' and isinstance(k.value, ast.Constant) and k.value.value is True for k in gate[0].keywords))
         self.assertLess(gate[0].lineno, guards[0].lineno)
 
     def test_processed_payroll_stops_before_csv_release(self):

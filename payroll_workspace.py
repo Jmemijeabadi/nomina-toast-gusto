@@ -122,7 +122,7 @@ def case_people(summary):
 
 def content_signature(result):
     """Compare outputs and audit evidence, ignoring retrieval timestamps."""
-    keys=('tip_delivery','tip_trace','tips_a_mano_por_renglon','held_back','hours_excluded','descansos_sin_clasificar','explicaciones_incompletas','horas_de_toast','reparto_distinto','gusto_shift_snapshot','avisos','warnings','revisar','problems','turnos_tocados_despues_del_cierre','excluidos_con_horas','tips_held','tips_no_persona','companias_sin_procesar')
+    keys=('delivery_policy','confirmed_identities','tip_delivery','tip_trace','tips_a_mano_por_renglon','held_back','hours_excluded','descansos_sin_clasificar','explicaciones_incompletas','horas_de_toast','reparto_distinto','gusto_shift_snapshot','avisos','warnings','revisar','problems','turnos_tocados_despues_del_cierre','excluidos_con_horas','tips_held','tips_no_persona','companias_sin_procesar')
     evidence={k:result.get(k) for k in keys}
     evidence['mapping']={k:result.get('mapping_v4',{}).get(k) for k in ('revisions','templates','issues','cross','identity')}
     audits={c:{k:r.get(k) for k in ('salary','reports','missing','error')} for c,r in result.get('gusto_run_audit',{}).items()}
@@ -226,19 +226,17 @@ def tip_trace_reasons(result):
     return list(dict.fromkeys(errors))
 
 
-def final_reasons(result, expected=COMPANIES, *, complete_csv=False):
-    if not result: return ['Genera una vista previa.']
-    out=list(result.get('problems') or [])+audit.final_blockers(result,True)+output_reasons(result)+tip_trace_reasons(result)
+def common_reasons(result, expected=COMPANIES, *, complete_csv=False, balances=None):
+    out=output_reasons(result)
     if complete_csv and (result.get('tip_delivery')!='csv_completo' or result.get('tips_a_mano_por_renglon') or result.get('tips_a_mano')!=0 or 'tip_trace' not in result):
         out.append('La entrega exige ambos CSV completos, sin captura manual; vuelve a calcular.')
-    if any(a.get('nivel')=='bloquea' for a in result.get('avisos',[])): out.append('El motor registró un aviso bloqueante.')
     if any(a.get('tipo')=='semana_sin_confirmar' for a in result.get('avisos',[])): out.append('La semana laboral no está confirmada.')
     if set(result.get('by_company',{}))!=set(expected): out.append('Falta una empresa en la corrida.')
     if result.get('version')!=ge.VERSION_DEL_RESULTADO: out.append('La corrida corresponde a otra versión del motor.')
     if result.get('companias_sin_procesar'): out.append('Hay empresas sin procesar.')
     if result.get('descansos_sin_clasificar'): out.append('Hay descansos sin clasificar; revisa las reglas antes de exportar.')
     if result.get('explicaciones_incompletas'): out.append('Hay controles de cálculo incompletos.')
-    for label,(received,placed,held,manual) in balance(result).items():
+    for label,(received,placed,held,manual) in (balances if balances is not None else balance(result)).items():
         tol=ge.TOLERANCIA_TIPS if label=='Propinas y cargos' else ge.TOLERANCIA_HORAS
         if abs(received-placed-held-manual)>tol: out.append(f'{label}: diferencia sin explicar.')
     if any(not e.get('explicado',True) for e in result.get('reparto_distinto',[])): out.append('Hay diferencias de reparto sin explicar.')
@@ -246,7 +244,19 @@ def final_reasons(result, expected=COMPANIES, *, complete_csv=False):
     return list(dict.fromkeys(out))
 
 
-def release_reasons(*,states, reports, current, result, approved, checks, closed, fresh, complete_csv=False):
+
+def final_reasons(result, expected=COMPANIES, *, complete_csv=False, with_warnings=False):
+    if not result: return ['Genera una vista previa.']
+    if with_warnings:
+        import payroll_delivery as delivery
+        return delivery.policy_reasons(result)
+    out=list(result.get('problems') or [])+audit.final_blockers(result,True)+tip_trace_reasons(result)
+    if any(a.get('nivel')=='bloquea' for a in result.get('avisos',[])): out.append('El motor registró un aviso bloqueante.')
+    out.extend(common_reasons(result,expected,complete_csv=complete_csv))
+    return list(dict.fromkeys(out))
+
+
+def release_reasons(*,states, reports, current, result, approved, checks, closed, fresh, complete_csv=False, with_warnings=False):
     reasons=[]
     if not closed: reasons.append('El periodo no está cerrado.')
     if not pending_period(states): reasons.append('No hay una nómina regular pendiente inequívoca para ambas empresas en Gusto.')
@@ -261,7 +271,10 @@ def release_reasons(*,states, reports, current, result, approved, checks, closed
         except (InvalidOperation,KeyError,TypeError,ValueError):
             reasons.append('No se pudo verificar el total de los reportes cargados.')
     if not current or not fresh: reasons.append('La vista previa o su verificación está vencida; vuelve a calcular o validar.')
-    reasons.extend(final_reasons(result,complete_csv=complete_csv))
+    reasons.extend(final_reasons(result,complete_csv=complete_csv,with_warnings=with_warnings))
+    if with_warnings and result and set(reports)==set(COMPANIES):
+        import payroll_delivery as delivery
+        reasons.extend(delivery.source_reasons(result,reports))
     if not checks: reasons.append('Falta revisar y confirmar las partidas especiales y el resultado.')
     if not approved: reasons.append('Falta aprobación explícita de esta corrida.')
     return list(dict.fromkeys(reasons))

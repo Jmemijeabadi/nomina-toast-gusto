@@ -112,3 +112,7 @@ Ejecutar `streamlit run app.py`. En una actualización de un repositorio existen
 ### Actualización RC3: excepciones
 
 Usar `app.py` como único punto de entrada. Se añadieron seguimiento por periodo, confirmación explícita de fila ambigua de propinas, retiro auditable y descarga de revisión con formato deliberadamente distinto de Smart Import. No se requiere migración de Neon ni cambiar Secrets. Los seguimientos no autorizan omitir obligaciones ni verifican pagos externos. No se libera una nómina histórica o con bloqueos; revisar las instrucciones en README_WORKSPACE.md. Validación local con datos sintéticos, sin conexión a sistemas de producción.
+
+## RC3 entrega con pendientes — criterio vigente
+
+La liberación en `app.py` utiliza `payroll_delivery.py`. Se entrega el máximo de partidas con destino válido en los dos Smart Import, junto a un reporte obligatorio de partidas no incorporadas. No se requiere justificar todas las alertas ni corregir perfiles ya vinculados para descargar. Se exige una única confirmación operativa y se mantienen las verificaciones de integridad, identidad y periodo pendiente. No es autorización para procesar una nómina incompleta; los pendientes se atienden antes del pago. No se toca la conexión ni el esquema Neon. Ver README_WORKSPACE.md (última sección).

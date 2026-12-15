@@ -1458,7 +1458,30 @@ def build(client: ToastClient, start: date, end_inclusive: date,
     def resolve_job_destination(person, job, location, toast_title):
         if mapping_snapshot is not None:
             from gusto_audit_v7 import resolve
-            return resolve(mapping_snapshot.get('individual_jobs',{}),job_map,person,job,location,toast_title)
+            individual = mapping_snapshot.get('individual_jobs',{})
+            destination = resolve(individual,job_map,person,job,location,toast_title)
+            # Only the simplified delivery opts in. An explicitly invalid saved
+            # override never falls back. Require exactly one real hourly job,
+            # a verified employee and one valid row in that employee's LLC.
+            if (not destination and mapping_snapshot.get('single_job_fallback')
+                    and (person,job) not in individual and person in mapping_snapshot['verified']):
+                m = employee_map.get(person,{})
+                company = next((l['company'] for l in locations if l['configured'] and l['short']==location),None)
+                code = m.get('gusto_employee_id')
+                if company and code and m.get('toast_location')==location:
+                    titles = primary_titles.get((company,code),[])
+                    staff = [e for e in mapping_snapshot.get('rosters',{}).get(company,[]) if str(e.get('employee_code') or '').strip()==code]
+                    roles = staff[0].get('jobs',[]) if len(staff)==1 else []
+                    if (len(titles)==1 and len(roles)==1 and titles[0]
+                            and norm(roles[0].get('title'))==norm(titles[0])
+                            and str(roles[0].get('payment_unit','')).lower()=='hour'):
+                        name = employees.get(person,{}).get('display') or m.get('toast_name') or person
+                        if toast_title:
+                            unmapped_routed[(location,toast_title,code)] = (name,titles[0])
+                        else:
+                            no_job_ref[(location,code)] = name
+                        return titles[0]
+            return destination
         return job_map.get((location,norm(toast_title)), '')
 
     def template_for(location):

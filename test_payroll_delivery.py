@@ -1,0 +1,90 @@
+"""Offline regression for release with a separate, mandatory pending report."""
+from copy import deepcopy
+from io import BytesIO, StringIO
+from decimal import Decimal
+import csv
+import unittest
+import zipfile
+import gusto_export as ge
+import payroll_delivery as delivery
+import payroll_workspace as w
+from test_payroll_workspace import A,B,P,release,result
+from toast_falso import Escenario
+import toast_payroll as tp
+from datetime import date
+
+
+def fixture():
+    r=result(); r.update(tip_delivery='csv_completo',tips_a_mano=0,tips_a_mano_por_renglon=[],hours_held=67.67,hours_excluded=0,premium_held=0,premium_reported=0,premium_placed=0,hours_reported=77.67,tips_reported=597.34,tips_placed=20)
+    r['by_company'][A][0]['paycheck_tips']='10'
+    reports={}
+    trace=[]
+    for c,code in [(A,'a'),(B,'b')]:
+        trace.append(dict(company=c,row=2,employee='Verified '+code,job='Server',hours=10,cash=0,non_cash=10,gratuity=0,total=10,status='csv',code=code,title='Server (Primary)',reason='nombre_exacto',toast_guid=code,candidates=[code]))
+    for c,g,amount,reason,status in [(A,'k',136.08,'vinculo_no_verificado','identidad_pendiente'),(B,'r',100.92,'vinculo_no_verificado','identidad_pendiente'),(A,None,302.12,'nombre_ambiguo','sin_destino'),(B,None,38.22,'cuenta_sistema','cuenta_no_persona')]:
+        trace.append(dict(company=c,row=1+sum(x['company']==c for x in trace)+1,employee=g or reason,job='Server',hours=0,cash=0,non_cash=amount,gratuity=0,total=amount,status=status,code=None,title=None,reason=reason,toast_guid=g,candidates=[g] if g else ([] if status=='cuenta_no_persona' else ['a','other'])))
+    for c in (A,B):
+        reports[c]={'digest':c,'rows':[{k:t[k] for k in ('employee','job','hours','cash','non_cash','gratuity')} for t in trace if t['company']==c],'total':sum(Decimal(str(t['total'])) for t in trace if t['company']==c)}
+    r.update(tip_trace=trace,held_back=[dict(clave=g,nombre=g,sucursal=c,toast_guid=g,horas=h,regular=h,overtime=0,doble=0,prima=0,tips=t,motivo='Perfil sin destino') for c,g,h,t in [(A,'k',50.26,136.08),(B,'r',17.41,100.92)]],tips_held={'k':136.08,'r':100.92},tips_no_persona={'system':38.22},avisos=[{'nivel':'bloquea','tipo':'cuadre_tips','texto':'Legacy gap 302.12'}],problems=['Legacy gap 302.12'])
+    r['mapping_v4']={'templates':deepcopy(r['by_company'])}
+    for c,code,g,h in [(A,'a','k',50.26),(B,'b','r',17.41)]:
+        r['gusto_shift_snapshot'][c]=[dict(toast_guid=g,hours=h,open=False),dict(toast_guid=code,hours=10,open=False)]
+        r['gusto_run_audit'][c]={'reports':[{'Código':code,'Puesto':'Server (Primary)','Estado':'OK'}],'salary':[{'Estado':'Identidad o puesto sin verificar'},{'Estado':'Diferencia salarial'}]}
+    delivery.attach(r,{'identity_links':{k:'uuid-'+k for k in ('a','b','k','r')}})
+    return r,reports
+
+class DeliveryTests(unittest.TestCase):
+    def test_prior_period_four_pending_cases_releasable_in_pending_calendar(self):
+        r,reports=fixture(); self.assertEqual(w.final_reasons(r,complete_csv=True,with_warnings=True),[])
+        self.assertEqual(release(result=r,reports=reports,complete_csv=True,with_warnings=True),[])
+        self.assertTrue(w.final_reasons(r,complete_csv=True))
+        self.assertEqual(delivery.totals(r)['tips'],Decimal('577.34'));self.assertEqual(delivery.totals(r)['hours'],Decimal('67.67'))
+    def test_bundle_original_headers_and_exact_pending_totals(self):
+        r,_=fixture(); z=zipfile.ZipFile(BytesIO(delivery.delivery_zip(r,P))); self.assertIsNone(z.testzip());names=[n for n in z.namelist() if n.startswith('CON_PENDIENTES_gusto_import')];self.assertEqual(len(names),2)
+        for n in names:self.assertEqual(next(csv.reader(StringIO(z.read(n).decode()))),list(ge.GUSTO_COLUMNS))
+        rows=list(csv.DictReader(StringIO(z.read('NO_IMPORTAR_partidas_pendientes.csv').decode('utf-8-sig'))));self.assertEqual(len(rows),6);self.assertEqual(sum(Decimal(x['Horas'] or '0') for x in rows),Decimal('67.67'));self.assertEqual(sum(Decimal(x['Total_propinas'] or '0') for x in rows),Decimal('577.34'))
+    def test_missing_identity_blocks_even_if_profile_is_pending(self):
+        r,_=fixture();r['confirmed_identities'].pop('r');self.assertTrue(delivery.policy_reasons(r))
+    def test_tip_only_unlinked_identity_blocks(self):
+        r,_=fixture();r['tip_trace'][2]['toast_guid']='unknown';r['tip_trace'][2]['candidates']=['unknown'];self.assertTrue(delivery.policy_reasons(r))
+    def test_removed_or_changed_trace_cannot_release(self):
+        r,reports=fixture();r['tip_trace'].pop();self.assertTrue(release(result=r,reports=reports,with_warnings=True,complete_csv=True))
+        r,reports=fixture();r['tip_trace'][0]['employee']='Different';self.assertTrue(release(result=r,reports=reports,with_warnings=True,complete_csv=True))
+    def test_duplicate_trace_and_held_cannot_release(self):
+        for key in ('tip_trace','held_back'):
+            r,_=fixture();r[key].append(deepcopy(r[key][0]));self.assertTrue(delivery.policy_reasons(r))
+    def test_corrupt_hours_or_missing_destination_blocks(self):
+        for mut in (lambda r:r['held_back'][0].update(regular=0),lambda r:r['by_company'][A][0].update(regular_hours='9'),lambda r:r['gusto_run_audit'][A]['reports'][0].update(Estado='No válido'),lambda r:r['by_company'][A][0].update(title='Unknown'),lambda r:r['gusto_run_audit'].pop(A),lambda r:r['gusto_shift_snapshot'][A][0].update(open=True)):
+            r,_=fixture();mut(r);self.assertTrue(delivery.policy_reasons(r))
+    def test_real_integrity_problem_not_waived(self):
+        r,_=fixture();r['problems'].append('Unknown issue');self.assertTrue(delivery.policy_reasons(r))
+        r,_=fixture();r['avisos'].append(dict(nivel='bloquea',tipo='cuadre_horas',texto='Missing hours'));self.assertTrue(delivery.policy_reasons(r))
+    def test_calendar_and_approval_guards_remain(self):
+        r,reports=fixture()
+        from test_payroll_workspace import states
+        s=states();s[A]['state']='processed'
+        self.assertTrue(release(result=r,reports=reports,states=s,with_warnings=True,complete_csv=True))
+        for k in ('closed','fresh','approved','checks','current'):
+            self.assertTrue(release(result=r,reports=reports,with_warnings=True,complete_csv=True,**{k:False}))
+    def test_net_zero_components_still_reported(self):
+        r,_=fixture();t=r['tip_trace'][-1];t.update(cash=38.22,non_cash=-38.22,total=0);r['tips_reported']-=38.22;r['tips_no_persona']={}
+        self.assertEqual(delivery.policy_reasons(r),[]);self.assertEqual(delivery.totals(r)['tip_rows'],4);self.assertEqual(delivery.pending_rows(r)[-1]['Cheque'],-38.22)
+    def test_exclusions_with_hours_never_silent(self):
+        r,_=fixture();r['hours_excluded']=1;self.assertTrue(delivery.policy_reasons(r))
+    def test_identity_and_policy_bound_to_approval_signature(self):
+        r,_=fixture();sig=w.content_signature(r);r['confirmed_identities']['r']='other';self.assertNotEqual(sig,w.content_signature(r))
+
+class SingleJobFallback(unittest.TestCase):
+    def test_single_verified_hourly_job_not_persisted_or_guessed(self):
+        esc=Escenario();self.addCleanup(esc.limpiar)
+        g=esc.empleado('National City','Example','Ana',gusto_id='PB123',job='Runner');b=esc.empleado('Gaslamp Quarter','Other','Berta',gusto_id='GL123',job='Prep')
+        esc.turno(g,'2026-09-21',horas=8,job='Expo');esc.turno(b,'2026-09-21',horas=8,job='Prep')
+        reports={A:[dict(employee='Ana Example',job='Expo',hours=8,cash=0,non_cash=0,gratuity=0)],B:[dict(employee='Berta Other',job='Prep',hours=8,cash=0,non_cash=0,gratuity=0)]}
+        with esc.configuracion() as client:
+            snap=dict(employees=tp.load_employee_map(),jobs={},individual_jobs={},templates=esc._templates,verified={g,b},rosters={A:[dict(employee_code='PB123',jobs=[dict(title='Runner',payment_unit='Hour')])],B:[dict(employee_code='GL123',jobs=[dict(title='Prep',payment_unit='Hour')])]})
+            old=ge.build(client,date(2026,9,19),date(2026,10,2),reports,mapping_snapshot=snap,complete_csv=True)
+            new=ge.build(client,date(2026,9,19),date(2026,10,2),reports,mapping_snapshot={**snap,'single_job_fallback':True},complete_csv=True)
+            self.assertEqual(old['hours_held'],16);self.assertEqual(new['hours_placed'],16);self.assertEqual(new['hours_held'],0);self.assertEqual(snap['individual_jobs'],{});self.assertEqual(w.output_reasons(new),[])
+            snap['rosters'][A][0]['jobs'].append(dict(title='Other',payment_unit='Hour'))
+            multi=ge.build(client,date(2026,9,19),date(2026,10,2),reports,mapping_snapshot={**snap,'single_job_fallback':True},complete_csv=True)
+            self.assertEqual(multi['hours_held'],8)

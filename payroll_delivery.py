@@ -1,0 +1,206 @@
+"""Smart Import delivery with explicit outstanding obligations. No external writes.
+The strict legacy gate stays available; this policy is explicit in app.py.
+"""
+from collections import Counter
+from decimal import Decimal, InvalidOperation
+from io import StringIO, BytesIO
+import csv
+import zipfile
+import gusto_export as ge
+from gusto_sync import title
+
+POLICY = 'csv_con_pendientes_v1'
+TIP_FIELDS = ('cash', 'non_cash', 'gratuity')
+HOUR_FIELDS = ('regular', 'overtime', 'doble')
+STATUSES = {'csv','identidad_pendiente','sin_destino','cuenta_no_persona'}
+ZERO = Decimal(0)
+CENT = Decimal('.01')
+HOUR_TOL = Decimal(str(ge.TOLERANCIA_HORAS))
+
+
+def number(v, *, nonnegative=False):
+    x = Decimal(str(v if v not in ('', None) else 0))
+    if not x.is_finite() or (nonnegative and x < 0):
+        raise ValueError('Invalid amount')
+    return x
+
+
+def pending_tips(result):
+    return [r for r in result.get('tip_trace', []) if r.get('status') != 'csv'
+            and any(number(r[k]) != 0 for k in TIP_FIELDS)]
+
+
+def totals(result):
+    tips = pending_tips(result)
+    return {'hours':number(result.get('hours_held'), nonnegative=True),
+            'premium':number(result.get('premium_held'), nonnegative=True),
+            'tips':sum((sum(number(r[k]) for k in TIP_FIELDS) for r in tips), ZERO),
+            'tip_rows':len(tips),
+            'hour_rows':sum(bool(number(r.get('horas')) or number(r.get('prima'))) for r in result.get('held_back',[]))}
+
+
+def has_pending(result):
+    t=totals(result)
+    return bool(t['hour_rows'] or t['tip_rows'] or t['hours'] or t['premium'])
+
+
+def balance(result):
+    import payroll_workspace as w
+    b=w.balance(result)
+    old=b['Propinas y cargos']
+    b['Propinas y cargos']=(old[0],old[1],float(totals(result)['tips']),old[3])
+    return b
+
+
+def attach(result, snapshot):
+    """Bind the policy to the exact confirmed identity snapshot used for calculation."""
+    result['delivery_policy']=POLICY
+    result['confirmed_identities']=dict(snapshot['identity_links'])
+    return result
+
+
+def source_reasons(result, reports):
+    """Every source row, including zero and offsetting money, must be accounted for."""
+    try:
+        expected={}
+        for c,report in reports.items():
+            for i,r in enumerate(report['rows'],2):
+                expected[c,i]=(r['employee'],r['job'],number(r['hours']),*(number(r[k]) for k in TIP_FIELDS))
+        actual={}
+        for r in result['tip_trace']:
+            key=(r['company'],r['row'])
+            if key in actual: raise ValueError()
+            actual[key]=(r['employee'],r['job'],number(r['hours']),*(number(r[k]) for k in TIP_FIELDS))
+        if actual!=expected: raise ValueError()
+    except (KeyError,TypeError,ValueError,InvalidOperation,OverflowError):
+        return ['El detalle de Tips Manager no coincide fila por fila con los reportes cargados.']
+    return []
+
+
+def trace_reasons(result):
+    """Permit only explicitly accounted pending rows, never an unexplained gap."""
+    import payroll_workspace as w
+    out=w.tip_trace_reasons(result)
+    try:
+        if not isinstance(result.get('tip_trace'),list): raise ValueError()
+        for r in result['tip_trace']:
+            if r['status'] not in STATUSES or not r.get('reason') or not r.get('employee'):
+                raise ValueError()
+            if r['status']!='csv' and r.get('title'): raise ValueError()
+        t=totals(result)
+        for k in ('hours_reported','hours_placed','hours_held','hours_excluded','premium_reported','premium_placed','premium_held'):
+            number(result[k],nonnegative=True)
+        if abs(number(result['tips_reported'])-number(result['tips_placed'])-t['tips'])>CENT:
+            out.append('Propinas y cargos: diferencia sin explicar en el detalle por fila.')
+        if abs(sum((number(r['horas'],nonnegative=True) for r in result['held_back']),ZERO)-t['hours'])>HOUR_TOL:
+            out.append('Horas pendientes: el detalle no coincide con el total retenido.')
+        if abs(sum((number(r['prima'],nonnegative=True) for r in result['held_back']),ZERO)-t['premium'])>HOUR_TOL:
+            out.append('Primas pendientes: el detalle no coincide con el total retenido.')
+        keys=set()
+        for r in result['held_back']:
+            if not r.get('clave') or r['clave'] in keys: raise ValueError()
+            keys.add(r['clave'])
+            h=number(r['horas'],nonnegative=True)
+            if h and (any(r.get(k) is None for k in HOUR_FIELDS) or abs(sum(number(r[k],nonnegative=True) for k in HOUR_FIELDS)-h)>HOUR_TOL):
+                out.append('Horas pendientes: falta el desglose regular, OT y doble OT.')
+            if (h or number(r['prima'])) and (not r.get('nombre') or not r.get('sucursal')):
+                out.append('Horas o primas pendientes sin identificación de sucursal o persona.')
+    except (KeyError,TypeError,ValueError,InvalidOperation,OverflowError):
+        out.append('No se pudo verificar el detalle de partidas pendientes.')
+    return list(dict.fromkeys(out))
+
+
+def policy_reasons(result):
+    """Identity and actual CSV validity block; differences in rates are informational.
+
+    The only waived engine problem is its old net-tip gap, and only if the
+    independent per-row accounting is valid. Unknown statuses fail closed.
+    """
+    import payroll_workspace as w
+    if not result: return ['Genera una vista previa.']
+    out=trace_reasons(result)
+    try:
+        if result.get('delivery_policy')!=POLICY or not isinstance(result.get('confirmed_identities'),dict):
+            return out+['Vuelve a calcular con la política de entrega vigente.']
+        identities=result['confirmed_identities']
+        # Only waive the legacy tip gap; all other engine problems stay blockers.
+        waived={a.get('texto') for a in result.get('avisos',[]) if a.get('nivel')=='bloquea' and a.get('tipo')=='cuadre_tips'} if not out else set()
+        out.extend(p for p in result.get('problems',[]) if p not in waived)
+        if any(a.get('nivel')=='bloquea' and a.get('texto') not in waived for a in result.get('avisos',[])):
+            out.append('El motor registró un aviso bloqueante de integridad.')
+        if number(result.get('hours_excluded'),nonnegative=True) or result.get('excluidos_con_horas'):
+            out.append('Hay registros excluidos con horas; confirma su identidad antes de exportar.')
+        if any(number(r.get('horas')) or number(r.get('prima')) for r in result['held_back'] if not identities.get(r.get('toast_guid'))):
+            out.append('Hay horas o primas pendientes sin empleado vinculado.')
+        if any(r.get('toast_guid') and not identities.get(r['toast_guid']) for r in pending_tips(result) if r.get('status')=='identidad_pendiente' or r.get('reason')=='registro_excluido'):
+            out.append('Hay empleados identificados en el reporte de propinas que aún no están vinculados.')
+        # A unique candidate without a confirmed identity is not a mere ambiguous report row.
+        if any(len(r.get('candidates',[]))==1 and not identities.get(r['candidates'][0]) for r in pending_tips(result) if r['status']!='cuenta_no_persona'):
+            out.append('Hay empleados de Tips Manager sin vinculación confirmada.')
+        for c in result['by_company']:
+            info=result.get('gusto_run_audit',{}).get(c,{})
+            shifts=result.get('gusto_shift_snapshot',{}).get(c)
+            rates=info.get('salary'); reports=info.get('reports')
+            if info.get('error') or not isinstance(shifts,list) or not isinstance(rates,list) or len(rates)!=len(shifts) or not isinstance(reports,list):
+                out.append(f'{c}: verificación final de Gusto no disponible o incompleta.'); continue
+            if any(s.get('open') for s in shifts): out.append(f'{c}: turnos abiertos.')
+            if any(number(s.get('hours'),nonnegative=True)>0 and not identities.get(s.get('toast_guid')) for s in shifts):
+                out.append(f'{c}: hay empleados con actividad sin vincular.')
+            # Validate every actual output row against current Gusto, not against wage equality.
+            key=lambda code,t:(str(code or '').strip(),title(t))
+            live=Counter(key(r['Código'],r['Puesto']) for r in reports if r['Estado']=='OK')
+            template=result['mapping_v4']['templates'][c]
+            base={(str(r['gusto_employee_id']),str(r['title'])):(str(r.get('first_name','')),str(r.get('last_name',''))) for r in template}
+            for r in result['by_company'][c]:
+                k=key(r['gusto_employee_id'],r['title'])
+                if live[k]!=1 or base.get((str(r['gusto_employee_id']),str(r['title'])))!=(str(r.get('first_name','')),str(r.get('last_name',''))):
+                    out.append(f'{c}: el CSV contiene un destino no verificado en el catálogo vigente.'); break
+        # Keep all common structural/engine checks, but avoid the legacy policy's blanket held and salary blockers.
+        out.extend(w.common_reasons(result,complete_csv=True,balances=balance(result)))
+    except (KeyError,TypeError,ValueError,InvalidOperation,OverflowError):
+        out.append('No se pudo verificar la integridad de la entrega con pendientes.')
+    return list(dict.fromkeys(out))
+
+
+def safe_cell(v):
+    if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@','\t','\r')): return "'"+v
+    return v
+
+
+def pending_rows(result):
+    """Separate hour rows and original tip rows so no obligation is counted twice."""
+    rows=[]
+    shifts={s.get('toast_guid'):c for c,ss in result.get('gusto_shift_snapshot',{}).items() for s in ss}
+    for h in result.get('held_back',[]):
+        if not (number(h.get('horas')) or number(h.get('prima'))): continue
+        rows.append(dict(Tipo='Horas / primas',Empresa=shifts.get(h.get('toast_guid'),h.get('sucursal','')),Empleado=h['nombre'],Referencia=h.get('toast_guid',''),
+                         Puesto='',Fila_Tips_Manager='',Horas=h['horas'],Regular=h.get('regular'),OT=h.get('overtime'),Doble_OT=h.get('doble'),Primas=h['prima'],
+                         Efectivo='',Cheque='',Cargos='',Total_propinas='',Motivo=h.get('motivo',''),Accion=h.get('que_hacer','Revisar antes de procesar.')))
+    for r in pending_tips(result):
+        rows.append(dict(Tipo='Propinas / cargos',Empresa=r['company'],Empleado=r['employee'],Referencia=r.get('toast_guid') or '',Puesto=r['job'],Fila_Tips_Manager=r['row'],
+                         Horas='',Regular='',OT='',Doble_OT='',Primas='',Efectivo=r['cash'],Cheque=r['non_cash'],Cargos=r['gratuity'],Total_propinas=str(sum(number(r[k]) for k in TIP_FIELDS)),
+                         Motivo=r['reason'],Accion='Confirmar destinatario y tratamiento antes de procesar; no está en Smart Import.'))
+    return rows
+
+
+FIELDS=('Tipo','Empresa','Empleado','Referencia','Puesto','Fila_Tips_Manager','Horas','Regular','OT','Doble_OT','Primas','Efectivo','Cheque','Cargos','Total_propinas','Motivo','Accion')
+
+
+def delivery_zip(result, period):
+    """Called only after release gate. Defense in depth: do not serialize invalid data."""
+    blockers=policy_reasons(result)
+    if blockers: raise ValueError('Entrega no válida: '+ '; '.join(blockers))
+    t=totals(result); pending=has_pending(result)
+    report=StringIO(); writer=csv.DictWriter(report,fieldnames=FIELDS); writer.writeheader()
+    numeric={'Horas','Regular','OT','Doble_OT','Primas','Efectivo','Cheque','Cargos','Total_propinas','Fila_Tips_Manager'}
+    for r in pending_rows(result):
+        writer.writerow({k:v if k in numeric else safe_cell(v) for k,v in r.items()})
+    out=BytesIO(); mark=ge.marca_del_periodo(*period)
+    with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as z:
+        for c,rows in result['by_company'].items():
+            filename=ge.nombre_de_descarga(c,mark,result.get(ge.CLAVE_HORA_DE_LECTURA))
+            z.writestr(('CON_PENDIENTES_' if pending else '')+filename,ge.csv_de_gusto(rows).encode('utf-8'))
+        z.writestr('NO_IMPORTAR_partidas_pendientes.csv',report.getvalue().encode('utf-8-sig'))
+        heading='ENTREGA CON PARTIDAS PENDIENTES' if pending else 'ENTREGA SIN PARTIDAS RETENIDAS'
+        z.writestr('LEER_ANTES_DE_PROCESAR.txt',heading+'\n'+f'Periodo: {period[0]} a {period[1]}\nHoras en CSV: {result["hours_placed"]}\nHoras pendientes: {t["hours"]}\nPrimas pendientes (h): {t["premium"]}\nPropinas y cargos pendientes (USD, neto): {t["tips"]}\nFilas monetarias pendientes: {t["tip_rows"]}\nImportar únicamente los dos CSV gusto_import (o CON_PENDIENTES_gusto_import) en su respectiva empresa, una sola vez. NO IMPORTAR el reporte de pendientes.\nLos CSV no incluyen partidas sin destino. El responsable debe verificar y atender todas las obligaciones pendientes antes de procesar/pagar; no duplicar importes ya atendidos.\nLas tarifas aplicables, avisos y clasificación laboral requieren revisión por nómina. Gusto conserva sus propias tarifas. No se modifica Gusto desde esta aplicación.\n'+ '\n'.join(str(x) for x in dict.fromkeys([a.get('texto','') for a in result.get('avisos',[]) if a.get('tipo')!='cuadre_tips']+list(result.get('warnings',[]))+list(result.get('revisar',[]))) if x) + '\n\nAVISOS DE TARIFAS (no modifican Gusto):\n' + '\n'.join(f"{c} | {r.get('Empleado Toast','')} | {r.get('Fecha','')} | {r.get('Puesto Toast','')} → {r.get('Puesto Gusto','')} | Toast {r.get('Tarifa Toast','')} / Gusto {r.get('Tarifa Gusto','')} | {r.get('Estado','')}" for c,a in result.get('gusto_run_audit',{}).items() for r in a.get('salary',[]) if r.get('Estado')!='OK' and number(r.get('Horas del turno'))>0))
+    return out.getvalue()
