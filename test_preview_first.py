@@ -30,6 +30,10 @@ HELPERS = [n for n in TREE.body if (isinstance(n, ast.FunctionDef) and n.name=='
            or (isinstance(n, ast.Assign) and any(getattr(t,'id',None)=='TIP_COLUMNS' for t in n.targets))]
 def with_helpers(env):
     exec(compile(ast.Module(body=HELPERS, type_ignores=[]), 'app.py', 'exec'), env); return env
+INVALIDATE = next(n for n in TREE.body if isinstance(n, ast.FunctionDef) and n.name=='invalidate')
+def with_real_invalidate(env):
+    # El invalidate() de app.py, sobre el S de la prueba.
+    exec(compile(ast.Module(body=[INVALIDATE], type_ignores=[]), 'app.py', 'exec'), env); return env
 
 class Stop(Exception): pass
 
@@ -140,6 +144,24 @@ class PreviewFirstTests(unittest.TestCase):
         env['ui'].snapshot.side_effect=refreshed
         run(env);run(env);run(env)
         env['ge'].build.assert_called_once();env['error'].assert_called_once()
+
+    def test_deliberate_invalidation_allows_one_new_automatic_preview(self):
+        # Quitar un reporte y volver a subir el mismo archivo, o un guardado que falla, no
+        # cambia la llave del intento: invalidate() la borra para que se calcule solo otra vez.
+        env=with_real_invalidate(setup(fixture(),cached=False)); env['ge'].build.side_effect=RuntimeError('synthetic')
+        run(env);run(env);env['ge'].build.assert_called_once()
+        env['invalidate']()
+        run(env);run(env);self.assertEqual(env['ge'].build.call_count,2)
+        # Limpiar una corrida que dejó de estar vigente no es un cambio: no se reintenta.
+        env['invalidate'](retry=False)
+        run(env);self.assertEqual(env['ge'].build.call_count,2)
+
+    def test_stale_run_cleanup_does_not_allow_a_retry(self):
+        # Esa limpieza corre en cada rerun mientras la corrida no esté vigente.
+        cleanup=[n for n in TREE.body if isinstance(n,ast.If) and ast.unparse(n.test)=='run and (not current)']
+        self.assertEqual(len(cleanup),1)
+        calls=[c for c in ast.walk(cleanup[0]) if isinstance(c,ast.Call) and getattr(c.func,'id',None)=='invalidate']
+        self.assertEqual([[(k.arg,ast.unparse(k.value)) for k in c.keywords] for c in calls],[[('retry','False')]])
 
     def test_tip_notices_shown_to_the_operator_before_confirming(self):
         env=setup(complete_fixture()); events=run(env)

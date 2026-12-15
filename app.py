@@ -67,8 +67,12 @@ h1{font-size:2.15rem!important;letter-spacing:-.05em;margin-bottom:0!important}h
 
 def flag(text,style='neutral'):
     st.markdown(f'<span class="state {style}">{escape(text)}</span>',unsafe_allow_html=True)
-def invalidate():
+def invalidate(retry=True):
     for k in ('expert_run','expert_approval','expert_approval_at','expert_release_states','expert_release_at'): S.pop(k,None)
+    # Un cambio a propósito (reporte, vínculo, periodo, conexión o Actualizar datos) permite
+    # un cálculo automático más de la vista previa. Al limpiar una corrida que dejó de estar
+    # vigente no (retry=False): así una falla no se vuelve a calcular en cada clic.
+    if retry: S.pop('expert_preview_attempt',None)
 
 def error(stage,exc):
     ui.record_error(stage,exc); st.error('No se pudo completar la operación. Vuelve a consultar; si persiste, pide apoyo en Desarrollo.')
@@ -732,7 +736,7 @@ identity=gs.connection_identity()
 report_hash={c:r['digest'] for c,r in reports.items()}
 ready=len(reports)==len(C) and not issues and closed(period[1])
 run=S.get('expert_run'); current=bool(run and ready and run['period']==period and run['revisions']==revisions and run['identity']==identity and run['reports']==report_hash and run['result'].get('delivery_policy')==delivery.POLICY and now()-run['created']<timedelta(minutes=15))
-if run and not current: invalidate(); run=None
+if run and not current: invalidate(retry=False); run=None
 if page=='Preparar nómina':
     actor=operator_input()
     stamps=ux.period_read_times(S,C,period)
