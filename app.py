@@ -81,6 +81,7 @@ def refresh_calendar():
         try:
             calendars[c]=w.calendar_rows(gs.client(c),today-timedelta(days=120),today+timedelta(days=30))
             ux.record(S,'Gusto',c,True,now(),'Calendario')
+            S.setdefault('debug_errors_v5',{}).pop('calendar:'+c,None)
         except Exception as e:
             ux.record(S,'Gusto',c,False,now(),'Calendario'); ui.record_error('calendar:'+c,e); errors.append(LABEL[c])
     S['expert_calendars']=calendars; S['expert_calendar_at']=now(); S['expert_identity']=gs.connection_identity(); S['expert_calendar_errors']=errors
@@ -90,6 +91,7 @@ def refresh_calendar():
 def refresh_analysis(period):
     invalidate(); S['mapping_analysis_v6']={}; S['debug_catalogs_v5']={}; S['v8_verified_analysis']=[]
     for c in C: S.pop('mapping_snapshot_'+c,None)
+    S['expert_analysis_stages']={}
     t=toast(); tp.set_session_data_dir(None)
     locations=toast_locations(t); configured=[l for l in locations if l['configured']]
     S['expert_locations']=locations
@@ -97,11 +99,14 @@ def refresh_analysis(period):
         c=l['company']
         try:
             with st.spinner('Analizando '+LABEL[c]+'…'):
+                S['expert_analysis_stages'][c]='Consultar empleados, puestos y vínculos'
                 S['mapping_snapshot_'+c]=ui.fetch(t,l)
+                S['expert_analysis_stages'][c]='Consultar turnos de Toast'
                 S['mapping_analysis_v6'][c]={**pf.read_period(t,l,period),'identity':gs.connection_identity()}
                 ux.record(S,'Toast',c,True,now(),'Turnos y empleados',period)
                 ux.record(S,'Gusto',c,True,now(),'Empleados y puestos',period)
                 S.setdefault('debug_errors_v5',{}).pop('period:'+c,None)
+                S['expert_analysis_stages'][c]='Datos consultados'
         except Exception as e:
             # The combined operation may fail in either API or Neon. Do not guess which.
             ux.record(S,'Toast',c,False,now(),'Consulta de nómina no verificada')
@@ -110,16 +115,73 @@ def refresh_analysis(period):
 
 
 def verified(period):
-    found={}; S['v8_verified_analysis']=[]
+    found={}; S['v8_verified_analysis']=[]; reasons={}
+    S['expert_verification_reasons']=reasons
     for l in S.get('expert_locations',[]):
         c=l['company']; d=S.get('mapping_snapshot_'+c)
-        if c not in C or not d: continue
+        if c not in C: continue
+        if not d:
+            reasons[c]='Falta consultar empleados y puestos'; continue
         try:
             store=ui.store(l); rev,_=store.read(); a=ui.current_analysis(l,period)
-            if a is None or rev!=d['revision'] or store.scope!=d['scope'] or ui.config_hash(ui.base_config(l))!=d['config_hash'] or now()-d['time']>timedelta(minutes=15): continue
+            if a is None: reasons[c]='Turnos no consultados, vencidos o de otro periodo'; continue
+            if rev!=d['revision'] or store.scope!=d['scope'] or ui.config_hash(ui.base_config(l))!=d['config_hash']:
+                reasons[c]='Los vínculos o la configuración cambiaron; actualiza datos'; continue
+            if now()-d['time']>timedelta(minutes=15): reasons[c]='Catálogo vencido; actualiza datos'; continue
             found[c]=(l,d,a,store,dash.summarize(d,a)); S['v8_verified_analysis'].append(c)
-        except Exception as e: ui.record_error('mapping_read:'+c,e)
+            S.setdefault('debug_errors_v5',{}).pop('mapping_read:'+c,None)
+        except Exception as e:
+            reasons[c]='No se pudieron verificar los vínculos en Neon'; ui.record_error('mapping_read:'+c,e)
     return found
+
+def refresh_period_once(period, *, calendar=False):
+    """Persist attempt outcome across reruns; never silently retry a failed click."""
+    S['auto_analysis_period']=period
+    invalidate()
+    S['mapping_analysis_v6']={}; S['v8_verified_analysis']=[]; S['expert_analysis_stages']={}
+    for key in ('analysis',*(prefix+c for prefix in ('period:','mapping_read:') for c in C)):
+        S.setdefault('debug_errors_v5',{}).pop(key,None)
+    feedback={'period':period,'ok':False,'stage':'Calendario de Gusto' if calendar else 'Sucursales de Toast','companies':[]}
+    S['expert_refresh_feedback']=feedback
+    try:
+        if calendar and refresh_calendar():
+            feedback['message']='No se pudo consultar el calendario de ambas empresas en Gusto.'
+            return False
+        feedback['stage']='Sucursales, empleados y turnos'
+        refresh_analysis(period)
+        feedback['stage']='Verificación de datos y vínculos'
+        found=verified(period)
+        feedback['companies']=list(found)
+        feedback['ok']=len(found)==len(C)
+        feedback['message']='Datos de ambas sucursales actualizados.' if feedback['ok'] else 'No se pudieron verificar todos los datos del periodo.'
+        return feedback['ok']
+    except Exception as exc:
+        ui.record_error('analysis',exc)
+        feedback['message']='La consulta se interrumpió. Comprueba las conexiones y vuelve a intentarlo.'
+        return False
+    finally:
+        feedback['finished']=now()
+        S['expert_refresh_feedback']=feedback
+
+
+def show_refresh_feedback(period, found):
+    feedback=S.get('expert_refresh_feedback',{})
+    if feedback.get('period')!=period: return
+    if feedback.get('ok') and len(found)==len(C):
+        st.success('Datos de ambas sucursales actualizados. Continúa con los reportes de propinas.')
+        return
+    message='Los datos ya no están vigentes. Pulsa Actualizar datos.' if feedback.get('ok') else feedback.get('message','Consulta no completada.')
+    st.warning(message+' Etapa: '+feedback.get('stage','Verificación'))
+    for c in C:
+        if c in found: continue
+        stage=S.get('expert_analysis_stages',{}).get(c)
+        reason=S.get('expert_verification_reasons',{}).get(c)
+        errors=S.get('debug_errors_v5',{})
+        detail=errors.get('period:'+c) or errors.get('mapping_read:'+c) or errors.get('calendar:'+c) or errors.get('analysis')
+        text=LABEL[c]+': '+(stage if stage and stage!='Datos consultados' else reason or 'Consulta pendiente')
+        if detail: text+=' · '+detail.get('type','Error')+' / '+detail.get('category','other')
+        st.caption(text)
+
 
 def fetch_history(period):
     S.pop('expert_historical_detail',None)
@@ -511,8 +573,11 @@ if page=='Configuración':
         debug_reports,debug_errors=w.validate_saved_reports(S.get('expert_tip_inputs',{}),period,roster_names(found_debug))
         valid_debug=bool(run and len(found_debug)==len(C) and len(debug_reports)==len(C) and not debug_errors and run.get('period')==period and run.get('revisions')=={c:v[1]['revision'] for c,v in found_debug.items()} and run.get('identity')==gs.connection_identity() and run.get('reports')=={c:r['digest'] for c,r in debug_reports.items()} and now()-run['created']<timedelta(minutes=15))
         payload=debug_report(S.get('debug_catalogs_v5',{}),run.get('result'),period,S.get('debug_errors_v5',{}),'managed',stale=not valid_debug,alias_key=ui.alias_key(),run_period=S.get('debug_run_period_v5'),analysis=analysis)
-        payload['app_version']='Payroll Workspace RC3 operación y desarrollo'; payload['workspace']={'companies_verified':list(analysis),'calendar_states':{c:v['state'] for c,v in w.period_state(S.get('expert_calendars',{}),period).items()},'approval_in_session':bool(S.get('expert_approval')),'result_in_session':bool(run)}
+        payload['app_version']='Payroll Workspace RC3 operación y desarrollo hotfix consulta'; payload['workspace']={'companies_verified':list(analysis),'calendar_states':{c:v['state'] for c,v in w.period_state(S.get('expert_calendars',{}),period).items()},'approval_in_session':bool(S.get('expert_approval')),'result_in_session':bool(run)}
         payload['workspace']['connections']=ux.public_checks(S)
+        fb=S.get('expert_refresh_feedback',{}); payload['workspace']['last_refresh']={k:(list(map(str,v)) if k=='period' else v.isoformat() if hasattr(v,'isoformat') else v) for k,v in fb.items()}
+        payload['workspace']['verification_reasons']=S.get('expert_verification_reasons',{})
+        payload['workspace']['analysis_stages']=S.get('expert_analysis_stages',{})
         payload['workspace']['period_exceptions']={c:{'follow_up_count':len(ex.period_records(d['state'],'period_exceptions',period)),'tip_confirmations_count':len(ex.period_records(d['state'],'tip_rows',period))} for c,(_,d,_,_,_) in found_debug.items()}
         st.download_button('Descargar diagnóstico técnico',json.dumps(payload,ensure_ascii=False,indent=2,allow_nan=False),f'diagnostico_workspace_{period[0]}_{period[1]}.json',mime='application/json')
     except Exception as e: error('debug_export',e)
@@ -524,8 +589,14 @@ if not S.get('expert_calendars'):
     side_status.info('Calendario pendiente de consultar')
     if S.get('expert_calendar_errors'): st.warning('No se pudo consultar: '+', '.join(S['expert_calendar_errors']))
     st.write('Consulta el calendario para identificar el periodo pendiente de pago.')
+    if S.get('expert_calendar_feedback'): st.warning(S['expert_calendar_feedback'])
     if st.button('Consultar periodos',type='primary'):
-        with st.spinner('Consultando Toast y Gusto…'): check_connections()
+        S.pop('expert_calendar_feedback',None)
+        try:
+            with st.spinner('Consultando Toast y Gusto…'): check_connections()
+            if not S.get('expert_calendars'): S['expert_calendar_feedback']='Gusto no devolvió un calendario utilizable. Comprueba las conexiones.'
+        except Exception as exc:
+            ui.record_error('calendar_start',exc); S['expert_calendar_feedback']='La consulta del calendario se interrumpió. Comprueba las conexiones.'
         st.rerun()
     st.stop()
 cal=S['expert_calendars']; options=w.period_options(cal,closed)
@@ -577,9 +648,8 @@ with side_status.container():
     else: flag('Histórico / verificar','neutral')
 with acol:
     if st.button('Actualizar datos',type='primary',width='stretch'):
-        try:
-            refresh_calendar(); refresh_analysis(period)
-        except Exception as e: error('analysis',e)
+        with st.spinner('Consultando calendario, empleados y turnos de ambas sucursales…'):
+            refresh_period_once(period,calendar=True)
         st.rerun()
 for col,c in zip(st.columns(2),C):
     with col:
@@ -588,10 +658,10 @@ if not w.pending_period(states) and page not in ('Revisar y exportar','Preparar 
 found=verified(period)
 # Initial period load once; explicit refresh after errors or expiration.
 if not technical and len(found)!=len(C) and S.get('auto_analysis_period')!=period:
-    S['auto_analysis_period']=period
-    try: refresh_analysis(period)
-    except Exception as e: error('analysis',e)
+    with st.spinner('Consultando empleados y turnos del periodo…'):
+        refresh_period_once(period)
     st.rerun()
+show_refresh_feedback(period,found)
 if len(found)!=len(C):
     st.info('Pulsa Actualizar datos para consultar ambas empresas y habilitar esta sección. Los reportes guardados en esta sesión se conservan si no cambias el periodo.')
     st.stop()
@@ -746,6 +816,7 @@ with st.container(border=True):
                 sig=w.result_signature(period,reports,snapshot['revisions'],identity,result)
                 S['expert_run']={'period':period,'result':result,'revisions':snapshot['revisions'],'identity':identity,'reports':report_hash,'created':now(),'sig':sig,'rosters':snapshot['rosters']}
                 S['debug_run_period_v5']=tuple(map(str,period))
+                S.setdefault('debug_errors_v5',{}).pop('generate',None)
         except Exception as e:
             for system in ('Toast','Gusto'):
                 for c in C: ux.record(S,system,c,False,now(),'Corrida no verificada')
@@ -754,6 +825,8 @@ with st.container(border=True):
     run=S.get('expert_run'); current=bool(run and ready and run['period']==period and run['revisions']==revisions and run['identity']==identity and run['reports']==report_hash and run['result'].get('delivery_policy')==delivery.POLICY and now()-run['created']<timedelta(minutes=15))
     if not current:
         st.info('No hay una vista previa vigente. Pulsa Calcular vista previa o Actualizar datos.')
+        failure=S.get('debug_errors_v5',{}).get('generate')
+        if failure: st.warning('No se completó el cálculo: '+failure.get('type','Error')+' / '+failure.get('category','other')+'. El diagnóstico detallado está en Desarrollo.')
         st.stop()
     result=run['result']
     with preview_area:
