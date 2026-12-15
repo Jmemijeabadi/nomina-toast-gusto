@@ -3,6 +3,7 @@ from datetime import datetime, timezone, timedelta
 import streamlit as st
 import gusto_mapping as gm
 import gusto_debug as gd
+import gusto_preflight as pf
 import secrets
 from gusto_sync import fingerprint
 import gusto_streamlit as gs
@@ -139,11 +140,80 @@ def alias_key():
     return st.session_state['debug_alias_key_v5']
 
 
+def current_analysis(location, period):
+    a=st.session_state.get('mapping_analysis_v6',{}).get(location['company'])
+    if not a or a['period']!=tuple(str(x) for x in period) or a['location']!=location['guid'] or a.get('identity')!=gs.connection_identity():
+        return None
+    if datetime.now(timezone.utc)-datetime.fromisoformat(a['captured_at'])>timedelta(minutes=30): return None
+    return a
+
+
+def ready_for_period(locations, period, companies):
+    return all(any(l['company']==c and current_analysis(l,period) is not None for l in locations) for c in companies)
+
+
+def reverse_panel(s,d,location,analysis,actor,key):
+    company=location['company']; rev=d['revision']; base=base_config(location)
+    rows=pf.reverse_queue(d,base[0],analysis)
+    recommended=[r for r in rows if r['status']=='recommended']
+    labels={'recommended':'Coincidencia recomendada','manual':'Revisión manual','missing':'Sin candidato',
+            'catalog_issue':'Catálogo Gusto incompleto','saved_unusable':'Vínculo guardado no utilizable','linked':'Vinculado'}
+    st.caption('Revisa las coincidencias y marca sólo las que reconoces. No se guarda ninguna automáticamente.')
+    if recommended:
+        chosen=[]
+        with st.form(f'mapping_batch_v6_{company}_{rev}'):
+            for r in recommended:
+                v=r['suggested']; h=v['hours']
+                label=f"{r['name']} ↔ {v['name']} · {v['evidence']}"+(f' · {h:.2f} h' if h is not None else '')
+                if st.checkbox(label,key=f"batch_{company}_{rev}_{r['gusto_id']}"):
+                    chosen.append((v['toast_id'],r['gusto_id']))
+            submit=st.form_submit_button('Guardar vínculos seleccionados',type='primary',disabled=not actor.strip())
+        if submit:
+            try:
+                if config_hash(base)!=d['config_hash']: raise GustoError('Cambió la configuración; actualiza.')
+                state,changes=pf.batch_state(d,chosen)
+                next_data=recalculate({**d,'state':state},location,base)
+                idx={e['uuid']:e for e in d['roster']}
+                if any(next_data['effective']['employees'][g].get('gusto_employee_id')!=gm.text(idx[e]['employee_code']) for g,e in chosen):
+                    raise GustoError('Algún vínculo no es utilizable. Revisa identidad entre sucursales o duplicados.')
+                next_data['revision']=s.save(rev,changes,actor)
+                invalidate(); remember(next_data,company,base); st.session_state[key]=next_data
+                st.session_state['mapping_notice_v5']=f'{len(changes)} vínculos guardados.'
+                st.rerun()
+            except Exception as e: record_error('mapping_save:'+company,e); gs.show_error(e)
+    unresolved=[r for r in rows if r['status'] not in ('linked','recommended')]
+    if unresolved:
+        st.markdown('**Otras correspondencias pendientes**')
+        st.dataframe([{'Gusto':r['name'],'Estado':labels[r['status']], 'Candidatos Toast':len(r['candidates']), 'Referencia':gd.Aliases(alias_key()).id(company,'gusto',r['gusto_id'])} for r in unresolved],hide_index=True)
+    manual=[r for r in rows if r['status'] in ('manual','missing','recommended')]
+    if manual:
+        with st.expander('Buscar y ligar manualmente desde Gusto'):
+            targets={r['gusto_id']:r for r in manual}
+            eid=st.selectbox('Empleado Gusto',list(targets),format_func=lambda x:targets[x]['name'],key=f'reverse_target_{company}_{rev}')
+            r=targets[eid]; people={gm.text(t.get('guid')):t for t in d['people'] if t.get('guid')}
+            occupied={g for g,m in d['effective']['employees'].items() if m.get('gusto_employee_id') or m.get('excluir')}
+            occupied.update(g for g,v in d['state']['employees'].items() if v.get('kind')=='employee')
+            include=st.checkbox('Incluir registros archivados',key='reverse_archived_'+company)
+            opts=[g for g,t in people.items() if g not in occupied and (include or not t.get('deleted') or g in (analysis or {}).get('people',{}))]
+            ranked=[v['toast_id'] for v in r['candidates'] if v['toast_id'] in opts]
+            opts=[None]+ranked+sorted(set(opts)-set(ranked),key=lambda g:gm.toast_name(people[g]).casefold())
+            g=st.selectbox('Empleado Toast',opts,format_func=lambda g:'Seleccionar' if g is None else gm.toast_name(people[g])+' · '+gd.Aliases(alias_key()).id(company,'toast',g)[-8:],key=f'reverse_source_{company}_{rev}_{eid}')
+            if st.button('Guardar correspondencia',disabled=not g or not actor.strip(),key='reverse_save_'+company):
+                try: _save(s,d,location,'employee',g,eid,'Identidad verificada desde Gusto V6',actor,key)
+                except Exception as e: record_error('mapping_save:'+company,e); gs.show_error(e)
+    if d['effective']['issues']:
+        st.warning('Hay empleados cuyo catálogo de Gusto impide construir una fila de nómina. Corrige los datos en Gusto y vuelve a analizar.')
+        st.dataframe(d['effective']['issues'],hide_index=True)
+    if not recommended and not unresolved: st.success('Todos los empleados activos de Gusto tienen vínculo utilizable.')
+    with st.expander('Ver empleados ya vinculados'):
+        st.dataframe([{'Gusto':r['name'],'Toast':d['effective']['employees'].get(r['toast_id'],{}).get('toast_name','')} for r in rows if r['status']=='linked'],hide_index=True)
+
+
 def panel(toast,locations,period=None):
     if not gs.configured(): return False
     locs=[l for l in locations if l['configured'] and l['company'] in gs.COMPANIES]
     if not locs: return False
-    st.subheader('2. Revisar empleados y puestos')
+    st.subheader('2. Analiza el periodo y resuelve incidencias')
     modes=['Gusto + mapeos guardados (recomendado)','CSV locales (respaldo)']
     mode=st.radio('Fuente de mapeos',modes,horizontal=True,key='mapping_mode_v5')
     managed=mode==modes[0]
@@ -153,17 +223,24 @@ def panel(toast,locations,period=None):
     left,right=st.columns([2,1])
     location=left.selectbox('Sucursal',locs,format_func=lambda l:gs.COMPANIES[l['company']],key='mapping_company_v5')
     company=location['company']; key='mapping_snapshot_'+company
-    if right.button('Actualizar catálogos',key='mapping_refresh_v5',width='stretch'):
-        # One click fetches both companies; failures stay separate.
+    if right.button('Analizar periodo',key='mapping_refresh_v5',width='stretch'):
+        # One click reads both catalogs and period activity; failures stay separate.
+        st.session_state['mapping_analysis_v6']={}
+        invalidate()
         for l in locs:
             c=l['company']; k='mapping_snapshot_'+c
             st.session_state.pop(k,None)
             try:
                 with st.spinner(f'Consultando {gs.COMPANIES[c]}…'): st.session_state[k]=fetch(toast,l)
-            except Exception as e: record_error('catalog:'+c,e); gs.show_error(e)
+            except Exception as e: record_error('catalog:'+c,e); gs.show_error(e); continue
+            try:
+                with st.spinner(f'Leyendo turnos de {gs.COMPANIES[c]}…'):
+                    st.session_state['mapping_analysis_v6'][c]={**pf.read_period(toast,l,period),'identity':gs.connection_identity()}
+                st.session_state.setdefault('debug_errors_v5',{}).pop('period:'+c,None)
+            except Exception as e: record_error('period:'+c,e); gs.show_error(e)
     d=st.session_state.get(key)
     if not d:
-        st.info('Actualiza los catálogos para ver únicamente los vínculos que necesitan revisión. Puedes generar primero para detectar quién trabajó en el periodo.')
+        st.info('Pulsa Analizar periodo para consultar los turnos y ver las correspondencias pendientes antes de generar.')
         return managed
     try:
         s=store(location); rev,_=s.read()
@@ -174,25 +251,35 @@ def panel(toast,locations,period=None):
     except Exception as e:
         record_error('mapping_read:'+company,e); gs.show_error(e); return managed
     eff=d['effective']; roster=d['roster']; idx={e['uuid']:e for e in roster if gm.active(e)}
-    work=st.session_state.get('mapping_work_index_v5') or {}
-    worked=work.get('worked',{}).get(company) if period and work.get('period')==tuple(str(x) for x in period) else None
-    worked_jobs=work.get('jobs',{}).get(company) if worked is not None else None
-    all_rows=gm.employee_queue(d,worked,False)
+    analysis=current_analysis(location,period)
+    worked=analysis['people'] if analysis is not None else None
+    worked_jobs=analysis['jobs'] if analysis is not None else None
+    if analysis is None: st.warning('No hay lectura vigente de turnos para este periodo. Pulsa Analizar periodo.')
+    else:
+        issues=pf.period_issues(d,analysis)
+        st.caption(f"{len(analysis['shifts'])} turnos · {sum(worked.values()):.2f} h Toast · {len(issues)} turnos con incidencias de identidad, puesto o marcaje.")
+        if issues:
+            with st.expander('Incidencias de turnos del periodo',expanded=False):
+                aliases=gd.Aliases(alias_key()); names={gm.text(t.get('guid')):gm.toast_name(t) for t in d['people']}
+                st.dataframe([{'Empleado':names.get(r['toast_id'],'Registro ausente del catálogo'),'Referencia':aliases.id(company,'toast',r['toast_id']),'Fecha':r['date'],'Horas':r['hours'],'Motivo':', '.join(r['reasons'])} for r in issues],hide_index=True)
     pending=gm.employee_queue(d,worked,True)
     pending_jobs=[r for r in eff['job_status'] if r['Estado']!='OK']
     cols=st.columns(3)
-    cols[0].metric('Empleados ligados',sum(bool(r['Código']) for r in all_rows))
-    cols[1].metric('Empleados por revisar',len(pending))
-    cols[2].metric('Puestos por revisar',len(pending_jobs))
+    reverse=pf.reverse_queue(d,base_config(location)[0],analysis)
+    cols[0].metric('Gusto activos',len(reverse))
+    cols[1].metric('Gusto sin vínculo',sum(r['status']!='linked' for r in reverse))
+    cols[2].metric('Puestos por revisar',sum(worked_jobs is None or r['GUID'] in worked_jobs for r in pending_jobs))
     if worked is not None:
-        st.caption(f"{sum((r['hours'] or 0)>0 for r in pending)} empleados pendientes con horas en la última corrida de este periodo. Se muestran primero.")
+        st.caption(f"{sum((r['hours'] or 0)>0 for r in pending)} empleados pendientes con horas en el análisis de este periodo.")
     actor=st.text_input('Operador responsable (una sola vez)',key='mapping_actor',placeholder='Tu nombre')
-    tabs=st.tabs(['Empleados','Puestos','Avanzado'])
+    tabs=st.tabs(['Vincular desde Gusto','Turnos / corregir vínculos','Puestos','Avanzado'])
     with tabs[0]:
+        reverse_panel(s,d,location,analysis,actor,key)
+    with tabs[1]:
         show_all=st.checkbox('Mostrar también los empleados ligados o excluidos',key='mapping_show_all_'+company)
-        only_worked=st.checkbox('Sólo empleados con horas en este periodo',value=False,disabled=worked is None,key='mapping_only_worked_'+company)
+        only_worked=st.checkbox('Sólo empleados con turnos en este periodo',value=True,disabled=worked is None,key='mapping_only_worked_v6_'+company)
         rows=gm.employee_queue(d,worked,False,include_archived=True) if show_all else pending
-        if only_worked and worked is not None: rows=[r for r in rows if (r['hours'] or 0)>0]
+        if only_worked and worked is not None and not show_all: rows=[r for r in rows if r['GUID Toast'] in worked]
         if not rows: st.success('No hay empleados por revisar con este filtro.')
         else:
             by={r['GUID Toast']:r for r in rows}; people={gm.text(t.get('guid')):t for t in d['people'] if t.get('guid')}
@@ -232,17 +319,17 @@ def panel(toast,locations,period=None):
             with st.expander('Otras acciones: dejar pendiente o excluir cuenta no personal'):
                 action=st.radio('Acción',['Dejar pendiente','Excluir cuenta no personal'],key='mapping_other_'+guid)
                 reason=st.text_input('Motivo obligatorio (sin datos sensibles)',key='mapping_reason_'+guid)
-                can_exclude=worked is not None and not (r['hours'] or 0)
-                if action.startswith('Excluir') and not can_exclude: st.warning('Para excluir, primero genera una corrida de este periodo y comprueba que no tenga horas.')
+                can_exclude=worked is not None and guid not in worked
+                if action.startswith('Excluir') and not can_exclude: st.warning('Para excluir, primero analiza el periodo y comprueba que no tenga turnos. Revisa también tips y pagos pendientes.')
                 if st.button('Guardar otra acción',disabled=not actor.strip() or not reason.strip() or (action.startswith('Excluir') and not can_exclude),key='mapping_other_save_'+guid):
                     try: _save(s,d,location,'employee_exclusion' if action.startswith('Excluir') else 'employee_pending',guid,'',reason,actor,key)
                     except Exception as e: record_error('mapping_save:'+company,e); gs.show_error(e)
             if len(cands)>1:
                 st.caption('Otros candidatos (no se ligan automáticamente)')
                 st.dataframe([{'Empleado Gusto':gm.name(idx[i]),'Evidencia':why,'Puntos':score} for score,i,why in cands],hide_index=True)
-    with tabs[1]:
+    with tabs[2]:
         show_jobs=st.checkbox('Mostrar también los puestos ligados',key='mapping_jobs_all_'+company)
-        jr=eff['job_status'] if show_jobs else pending_jobs
+        jr=eff['job_status'] if show_jobs else [r for r in pending_jobs if worked_jobs is None or r['GUID'] in worked_jobs]
         jr=sorted(jr,key=lambda r:(r['Estado']=='OK',-(worked_jobs or {}).get(r['GUID'],0),r['Puesto Toast']))
         if not jr: st.success('No hay puestos pendientes.')
         else:
@@ -260,7 +347,7 @@ def panel(toast,locations,period=None):
             if row['Destino'] and st.button('Dejar puesto pendiente',disabled=not actor.strip(),key='mapping_job_pending_'+company):
                 try: _save(s,d,location,'job_pending',guid,'','Equivalencia retirada por el operador',actor,key)
                 except Exception as e: record_error('mapping_save:'+company,e); gs.show_error(e)
-    with tabs[2]:
+    with tabs[3]:
         st.caption(f"Revisión Neon: {rev}. Catálogo consultado: {d['time'].isoformat()}. No modifica Gusto.")
         st.dataframe(eff['status'],hide_index=True)
         st.dataframe(eff['job_status'],hide_index=True)
@@ -279,7 +366,14 @@ def debug_panel(result, period, managed, stale=False):
     with st.expander('Soporte técnico · descargar JSON',expanded=False):
         st.caption('Un solo archivo para depurar las dos empresas. Identificadores seudonimizados; incluye horas, salarios, importes y evidencias de coincidencia. No contiene credenciales, nombres, correos, teléfonos ni respuestas API crudas. Las referencias técnicas coinciden con las de la bandeja durante esta sesión. Trátalo como confidencial.')
         try:
-            data=gd.dumps(catalogs,result,period,errors,'managed' if managed else 'legacy',st.session_state.get('gusto_calendar_result'),stale,alias_key=alias_key(),run_period=st.session_state.get('debug_run_period_v5'))
-            st.download_button('Descargar diagnóstico técnico JSON',data,file_name=f'diagnostico_v5_{period[0]}_{period[1]}.json',mime='application/json',key='debug_v5_json')
+            analysis={}
+            for c,p in st.session_state.get('mapping_analysis_v6',{}).items():
+                analysis[c]={**p,'fresh':datetime.now(timezone.utc)-datetime.fromisoformat(p['captured_at'])<=timedelta(minutes=30) and p.get('identity')==gs.connection_identity()}
+                d=st.session_state.get('mapping_snapshot_'+c)
+                if d and d['scope'][2]==p['location']:
+                    analysis[c]['issues']=pf.period_issues(d,p)
+                    analysis[c]['review']=pf.reverse_queue(d,tp.load_employee_map(),p)
+            data=gd.dumps(catalogs,result,period,errors,'managed' if managed else 'legacy',st.session_state.get('gusto_calendar_result'),stale,alias_key=alias_key(),run_period=st.session_state.get('debug_run_period_v5'),analysis=analysis)
+            st.download_button('Descargar diagnóstico técnico JSON',data,file_name=f'diagnostico_v6_{period[0]}_{period[1]}.json',mime='application/json',key='debug_v5_json')
         except Exception as e:
             record_error('debug_export',e); st.error('No se pudo crear el diagnóstico JSON.')

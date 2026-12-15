@@ -1057,7 +1057,10 @@ elif subidos and faltantes:
 
 st.subheader("4. Genera y revisa la nómina" if gusto_streamlit.configured() else "3. Genera los CSV")
 
-if st.button("Generar", type="primary", disabled=not subidos or bool(con_problema),
+preflight_ready = not managed_mapping or gusto_mapping_ui.ready_for_period(locations, (inicio, fin), subidos)
+if not preflight_ready:
+    st.info("Pulsa Analizar periodo antes de generar los archivos de las sucursales seleccionadas.")
+if st.button("Generar", type="primary", disabled=not subidos or bool(con_problema) or not preflight_ready,
              width="stretch"):
     try:
         st.session_state.setdefault("debug_errors_v5", {}).pop("generate", None)

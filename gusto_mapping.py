@@ -53,8 +53,8 @@ def employee_queue(data, worked=None, only_pending=True, include_archived=False)
         guid=r['GUID Toast']; t=present.get(guid); m=data['effective']['employees'][guid]
         hours=(worked or {}).get(guid,0)
         archived=not t or bool(t.get('deleted'))
-        if archived and not hours and not include_archived: continue
-        needs=bool(m.get('pendiente')) or (bool(m.get('excluir')) and hours>0)
+        if archived and guid not in (worked or {}) and not include_archived: continue
+        needs=bool(m.get('pendiente')) or (bool(m.get('excluir')) and guid in (worked or {}))
         if only_pending and not needs: continue
         rows.append({**r,'hours':hours if worked is not None else None,'needs_review':needs,'archived':archived})
     return sorted(rows,key=lambda r:(not r['needs_review'],-(r['hours'] or 0),r['Toast'].casefold(),r['GUID Toast']))
@@ -96,12 +96,19 @@ def dynamic_template(roster, company_id):
         titles = [title(j.get('title')) for j in jobs]
         try: ids = [uuid(j.get('uuid')) for j in jobs]
         except GustoError: ids=[]
-        if (not active(e) or not code or len(by_code[code])!=1 or not jobs or not all(titles)
-                or len(set(titles))!=len(titles) or len(ids)!=len(jobs) or len(set(ids))!=len(ids)
-                or sum(j.get('primary') is True for j in jobs)!=1
-                or any(not isinstance(j.get('primary'),bool) for j in jobs)
-                or not text(e.get('first_name')) or not text(e.get('last_name'))):
-            issues.append({'Empleado':name(e),'Código':code,'Estado':'Catálogo incompleto o ambiguo: no se genera fila'})
+        reasons=[]
+        if not active(e): reasons.append('Empleado no activo')
+        if not code: reasons.append('Código de empleado vacío')
+        elif len(by_code[code])!=1: reasons.append('Código de empleado duplicado')
+        if not jobs: reasons.append('Sin puestos')
+        if not all(titles): reasons.append('Puesto sin título')
+        if len(set(titles))!=len(titles): reasons.append('Títulos de puesto duplicados')
+        if len(ids)!=len(jobs) or len(set(ids))!=len(ids): reasons.append('UUID de puesto inválido o duplicado')
+        if sum(j.get('primary') is True for j in jobs)!=1: reasons.append('Debe existir un único puesto primario')
+        if any(not isinstance(j.get('primary'),bool) for j in jobs): reasons.append('Indicador primario inválido')
+        if not text(e.get('first_name')) or not text(e.get('last_name')): reasons.append('Nombre incompleto')
+        if reasons:
+            issues.append({'Empleado':name(e),'Código':code,'Estado':'Catálogo incompleto o ambiguo: no se genera fila','Motivos':', '.join(reasons)})
             continue
         for j in jobs:
             r = dict.fromkeys(GUSTO_COLUMNS,'')

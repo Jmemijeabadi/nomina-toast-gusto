@@ -146,3 +146,47 @@ Pruebas nuevas V4 sintéticas: sugerencias no vinculantes, vinculación por UUID
 6. En **Soporte técnico · descargar JSON** (debajo del paso de mapeos) descarga `diagnostico_v5_<inicio>_<fin>.json`. Funciona también antes de generar, y registra fallos de consulta/generación con categoría, tipo y marcos de código permitidos, no la excepción cruda. El archivo reúne catálogos consultados y su hora/revisión, vínculos existentes y pendientes, candidatos/evidencia, puestos y tarifas, periodos, turnos, importes del CSV, diferencias salariales, casos retenidos y totales. Si el resultado es anterior al periodo/configuración actual, `stale_run` y `run.period` lo distinguen; si no hay resultado, no hay sección `run`. Un error o auditoría ausente no se reporta como OK. Identificadores Toast, Gusto, códigos y puestos están seudonimizados mediante una clave aleatoria por sesión, no incluida; `Ref. técnica` en la bandeja permite cruzar el mismo empleado dentro de la sesión. No exporta nombres de empleados, emails, teléfono, SSN, datos bancarios, credenciales OAuth, URL DB, clave Fernet, notas libres ni respuestas API crudas. Las etiquetas de puesto, fechas e importes siguen siendo datos confidenciales; comparte solo con soporte autorizado, no subas el JSON a GitHub.
 
 Pruebas locales: `python -m unittest test_gusto_debug test_gusto_mapping test_gusto_reconcile test_gusto_integration test_gusto_vault`; `python test_payroll.py`. Las pruebas son sintéticas y no acceden a Gusto/Neon reales; no se dispone de Streamlit en el entorno local de desarrollo para ejecutar la interfaz. Validar en el despliegue la navegación, el guardado y la persistencia de una decisión, la generación y el JSON. Producción continúa en solo lectura respecto a Gusto; no se autoriza envío de nómina.
+
+## V6 — revisión previa del periodo y vínculos desde Gusto
+
+No requiere nuevas tablas ni cambios de Secrets respecto a V4/V5. Mantener la
+aplicación y el repositorio privados. Los CSV originales son respaldo; conservar
+modificaciones locales posteriores a V5 si existen.
+
+1. Seleccionar el periodo (calendario oficial cuando se ha consultado Gusto).
+2. Pulsar **Analizar periodo**: consulta ambos catálogos y los turnos por
+   businessDate, sin generar archivos ni modificar Gusto. Deduplica y excluye
+   turnos borrados según las mismas funciones del motor. La lectura se conserva
+   30 minutos; los catálogos 15. Un cambio de periodo exige una lectura nueva.
+3. **Vincular desde Gusto**: revisar coincidencias recomendadas, marcar sólo
+   las verificadas y guardar juntas (transacción y revisión optimista por
+   empresa). Las sugerencias requieren evidencia de nombre e identificador,
+   no hay guardado automático. Usar el buscador manual si no hay candidato;
+   para corregir vínculos existentes ir a Turnos / corregir vínculos y mostrar
+   los ligados. Una decisión que afecta una relación entre LLCs conserva los
+   controles de identidad previos. Los turnos con empleado o puesto ausente
+   quedan como incidencias, incluso si tienen cero horas o están abiertos.
+4. Resolver puestos usados en el periodo y revisar turnos con incidencias.
+   La vista Gusto incluye los activos sin turno para mantenimiento del catálogo;
+   no equivale a obligaciones de pago. No excluir cuentas sin revisar también
+   los tips y pagos pendientes. Los empleados archivados con actividad se ven.
+5. Cargar los reportes de tips como antes y generar. El motor lee nuevamente
+   Toast (incluida su ventana previa de siete días) y Gusto para evitar pagar con
+   datos desactualizados. El análisis previo no es una autorización de pago;
+   sigue vigente la conciliación y revisión de retenidos del motor original.
+6. Descargar JSON en Soporte técnico. `toast-gusto-debug/2` incluye `stage`,
+   `preflight` por empresa, fechas, indicadores de vigencia, horas por GUID
+   seudonimizado, turnos, causas de incidencias y recomendaciones desde Gusto.
+   `run` aparece sólo si se generó una nómina. Los datos de tips en preflight
+   proceden de los turnos y NO son el reparto final de Tips Manager. El archivo
+   contiene cantidades salariales confidenciales; no incluye claves, correos,
+   nombres ni respuestas originales. No contiene decisiones automáticas.
+
+No se escriben horas o tips en Gusto producción. El almacenamiento de vínculos
+usa las mismas tablas V4. Pruebas locales: `python -m unittest test_gusto_preflight
+ test_gusto_debug test_gusto_mapping test_gusto_reconcile test_gusto_integration
+ test_gusto_vault test_payroll` (una sola línea). Pruebas sintéticas, no sustituyen
+la validación de interfaz y conexión real. Los datos de Gusto con puesto sin
+título, UUID ambiguo, etc. se muestran con motivo específico; no se inventan
+puestos. La lectura previa agrega consultas Toast; no sustituye la lectura
+fresca durante generación.

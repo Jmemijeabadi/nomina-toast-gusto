@@ -13,7 +13,7 @@ from pathlib import PurePath
 import gusto_mapping as gm
 from gusto_sync import FIELDS, UNSUPPORTED
 
-SCHEMA = 'toast-gusto-debug/1'
+SCHEMA = 'toast-gusto-debug/2'
 
 
 def number(v):
@@ -54,7 +54,7 @@ def capture_catalog(d, legacy):
                  unit=job_title(j.get('payment_unit')),compensations=[dict(effective_date=c.get('effective_date'),rate=number(c.get('rate')),unit=job_title(c.get('payment_unit'))) for c in j.get('compensations',[])]) for j in e.get('jobs',[])]))
     jobs=[dict(toast_job_id=r['GUID'],toast_title=job_title(r['Puesto Toast']),gusto_title=job_title(r['Destino']),status=r['Estado']) for r in eff['job_status']]
     return dict(scope=list(d['scope']),revision=d['revision'],captured_at=d['time'].isoformat(),links=links,roster=roster,jobs=jobs,
-                template_rows=len(eff['template']),template_issues=[dict(code=x.get('Código'),status=x['Estado']) for x in eff['issues']],
+                template_rows=len(eff['template']),template_issues=[dict(code=x.get('Código'),status=x['Estado'],reasons=x.get('Motivos','')) for x in eff['issues']],
                 unlinked_codes=[x.get('Código') for x in eff['unlinked']])
 
 
@@ -82,9 +82,9 @@ def public_catalog(c, company, a):
                 template_issues=[{**x,'code':alias('code',x['code'])} for x in c['template_issues']],unlinked_codes=[alias('code',x) for x in c['unlinked_codes']])
 
 
-def report(catalogs, result=None, period=None, errors=None, mode=None, calendar=None, stale=False, alias_key=None, run_period=None):
+def report(catalogs, result=None, period=None, errors=None, mode=None, calendar=None, stale=False, alias_key=None, run_period=None, analysis=None):
     a=Aliases(alias_key); result=result or {}; errors=errors or {}; period=period or ()
-    out=dict(schema=SCHEMA,app_version='V5',created_at=datetime.now(timezone.utc).isoformat(),
+    out=dict(schema=SCHEMA,app_version='V6',created_at=datetime.now(timezone.utc).isoformat(),
              privacy='Pseudonymous IDs consistent within the Streamlit session; confidential payroll quantities; no names/contact data/raw responses/secrets/free-text notes.',
              period=[str(x) for x in period],mode=mode,stale_run=bool(stale),
              catalogs={c:public_catalog(d,c,a) for c,d in catalogs.items()},
@@ -93,6 +93,20 @@ def report(catalogs, result=None, period=None, errors=None, mode=None, calendar=
         summaries,rows=calendar
         out['calendar']={'connections':[{'company':r.get('Empresa'),'ok':r.get('Conexión')=='OK'} for r in summaries],
                          'periods':[{k:r.get(k) for k in ('Empresa','Inicio','Fin','Cheque','Estado')} for r in rows]}
+    out['stage']='payroll_generated' if result else 'period_analyzed' if analysis else 'catalog_only' if catalogs else 'not_started'
+    out['preflight']={}
+    for c,p in (analysis or {}).items():
+        alias=lambda k,v:a.id(c,k,v)
+        current=list(p['period'])==out['period']
+        out['preflight'][c]=dict(period=list(p['period']),current_period=current,fresh=p.get('fresh'),captured_at=p['captured_at'],
+            location_id=alias('location',p['location']),
+            counts=dict(shifts=len(p['shifts']),employees=len(p['people']),jobs=len(p['jobs']),duplicate_shifts=p['duplicate_shifts'],deleted_shifts=p['deleted_shifts'],missing_employee=p['missing_employee'],missing_job=p['missing_job']),
+            people=[dict(toast_id=alias('toast',g),hours=number(h)) for g,h in p['people'].items()],
+            jobs=[dict(toast_job_id=alias('toast_job',g),hours=number(h)) for g,h in p['jobs'].items()],
+            shifts=[dict(toast_id=alias('toast',r['toast_id']),toast_job_id=alias('toast_job',r['toast_job_id']),date=r['date'],hours=number(r['hours']),rate=number(r['rate']),open=r['open'],salaried=r['salaried'],cash_tips=number(r['cash_tips']),non_cash_tips=number(r['non_cash_tips']),service_charges=number(r['service_charges'])) for r in p['shifts']],
+            issues=[dict(toast_id=alias('toast',r['toast_id']),toast_job_id=alias('toast_job',r['toast_job_id']),date=r['date'],hours=number(r['hours']),reasons=r['reasons']) for r in p.get('issues',[])],
+            review=[dict(gusto_id=alias('gusto',r['gusto_id']),status=r['status'],toast_id=alias('toast',r.get('toast_id')),candidates=[dict(toast_id=alias('toast',v['toast_id']),score=v['score'],evidence=v['evidence'],hours=number(v['hours'])) for v in r['candidates']]) for r in p.get('review',[])],
+            review_available='review' in p, tips_manager_loaded=False)
     if not result: return out
     run=dict(period=list(run_period or result.get('mapping_v4',{}).get('period') or []),engine_version=result.get('version'),mapping_revisions=result.get('mapping_v4',{}).get('revisions',{}),
              totals={k:number(result.get(k)) for k in ('hours_reported','hours_placed','hours_held','hours_excluded','premium_reported','premium_placed','premium_held','tips_reported','tips_placed','tips_a_mano')},
@@ -142,7 +156,7 @@ def safe_error(exc):
                 ('modificó','revision_conflict'),('cambió','stale_data'),('plantilla','template'),
                 ('postgresql','database'),('mapeo','mapping'),('catálogo','catalog'))
     category=next((label for phrase,label in categories if phrase in message),'other')
-    allowed={'app.py','gusto_mapping_ui.py','gusto_mapping.py','gusto_debug.py','gusto_client.py','gusto_vault.py','gusto_export.py','gusto_streamlit.py','toast_payroll.py','gusto_reconcile.py','gusto_sync.py'}
+    allowed={'app.py','gusto_mapping_ui.py','gusto_preflight.py','gusto_mapping.py','gusto_debug.py','gusto_client.py','gusto_vault.py','gusto_export.py','gusto_streamlit.py','toast_payroll.py','gusto_reconcile.py','gusto_sync.py'}
     frames=[dict(file=PurePath(f.filename).name,line=f.lineno,function=f.name) for f in traceback.extract_tb(exc.__traceback__) if PurePath(f.filename).name in allowed]
     return dict(type=type(exc).__name__,category=category,frames=frames[-8:])
 
