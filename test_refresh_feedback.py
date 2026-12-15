@@ -41,5 +41,7 @@ class RefreshTests(unittest.TestCase):
         self.assertIn('refresh_period_once(period,calendar=True)',SRC);self.assertIn("S['auto_analysis_period']=period",SRC);self.assertIn("S.get('auto_analysis_period')!=period",SRC)
     def test_expired_data_not_reported_as_success(self):
         n=make();n['refresh_period_once'](P);n['show_refresh_feedback'](P,{});n['st'].success.assert_not_called();self.assertIn('ya no están vigentes',n['st'].warning.call_args.args[0])
+    def test_explicit_refresh_allows_one_new_preview_attempt(self):
+        n=make();n['S']['expert_preview_attempt']=('anterior',);n['refresh_period_once'](P,calendar=True);self.assertNotIn('expert_preview_attempt',n['S'])
     def test_other_period_no_stale_feedback(self):
         n=make();n['refresh_period_once'](P);n['show_refresh_feedback']((P[0]+timedelta(days=14),P[1]+timedelta(days=14)),{});n['st'].warning.assert_not_called();n['st'].success.assert_not_called()

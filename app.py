@@ -137,7 +137,7 @@ def verified(period):
 def refresh_period_once(period, *, calendar=False):
     """Persist attempt outcome across reruns; never silently retry a failed click."""
     S['auto_analysis_period']=period
-    invalidate()
+    invalidate(); S.pop('expert_preview_attempt',None)
     S['mapping_analysis_v6']={}; S['v8_verified_analysis']=[]; S['expert_analysis_stages']={}
     for key in ('analysis',*(prefix+c for prefix in ('period:','mapping_read:') for c in C)):
         S.setdefault('debug_errors_v5',{}).pop(key,None)
@@ -805,7 +805,10 @@ with st.container(border=True):
         st.caption('Carga los reportes en Preparar nómina.')
         st.stop()
     # Calculate once on entry for the current verified inputs. Do not retry on every rerun.
-    attempt=(period,identity,tuple(sorted(revisions.items())),tuple(sorted(report_hash.items())),tuple((c,found[c][1]['time']) for c in C))
+    # Sin la hora del catálogo: ui.snapshot la reescribe en cada intento y, si el cálculo
+    # fallaba, cada clic volvía a consultar Toast y Gusto. Actualizar datos borra el
+    # intento (refresh_period_once) para que el cálculo automático corra una vez más.
+    attempt=(period,identity,tuple(sorted(revisions.items())),tuple(sorted(report_hash.items())))
     recalc=st.button('Actualizar vista previa' if current else 'Calcular vista previa',type='secondary',width='stretch',key='review_recalc')
     if recalc or (not current and S.get('expert_preview_attempt')!=attempt):
         invalidate()
@@ -844,8 +847,11 @@ with st.container(border=True):
         for c,tab in zip(C,st.tabs([LABEL[c] for c in C])):
             with tab:
                 frame=smart_import_preview(result.get('by_company',{}).get(c,[]))
-                st.dataframe(frame,hide_index=True,width='stretch',height=440,key='smart_preview_'+c)
-                st.caption(f'{len(frame)} filas de la plantilla · Desplaza horizontalmente para ver todas las columnas.')
+                # Tabla estática a propósito: st.dataframe trae "Download as CSV" y bajaría
+                # un archivo con los encabezados exactos de Smart Import, aun con pendientes
+                # o con el periodo ya procesado. Lo único importable es la descarga final.
+                st.table(frame,hide_index=True,height=440)
+                st.caption(f'{len(frame)} filas de la plantilla · Desplaza horizontalmente para ver todas las columnas. Esta tabla no se descarga: el archivo para Gusto sale solo con Confirmar nómina.')
     if not technical:
         st.caption('Incluido en los CSV: '+fmt(result['hours_placed'])+' h · '+fmt(result['premium_placed'])+' h de primas · '+usd(result['tips_placed'])+' en propinas/cargos.')
     blockers=w.final_reasons(result,complete_csv=True,with_warnings=True)+delivery.source_reasons(result,reports)

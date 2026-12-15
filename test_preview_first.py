@@ -34,7 +34,8 @@ class Screen:
     def __exit__(self,*args): pass
     def container(self,**kwargs): return self
     def tabs(self,labels): self.events.append(('tabs', labels)); return [self for _ in labels]
-    def dataframe(self,data,**kwargs): self.events.append(('table',data))
+    def dataframe(self,data,**kwargs): self.events.append(('dataframe',data))
+    def table(self,data,**kwargs): self.events.append(('table',data))
     def button(self,label,**kwargs): self.events.append(('button',label,kwargs)); return False
     def radio(self,label,options,**kwargs): self.events.append(('radio',label)); return options[0]
     def checkbox(self,*args,**kwargs): return False
@@ -92,6 +93,15 @@ class PreviewFirstTests(unittest.TestCase):
         self.assertFalse(any(e[0]=='radio' for e in events)); env['compact_pending'].assert_called_once()
         self.assertFalse(env['ge'].build.called)
 
+    def test_smart_import_rows_never_in_a_downloadable_grid(self):
+        # st.dataframe trae "Download as CSV": con los encabezados exactos de Smart Import
+        # sería una vía de importar sin pasar por Confirmar nómina.
+        for data,kwargs in ((fixture(),{}),(complete_fixture(),{'processed':True}),(fixture(),{'technical':True})):
+            events=run(setup(data,**kwargs))
+            self.assertEqual(sum(e[0]=='table' for e in events),2)
+            grids=[e[1] for e in events if e[0]=='dataframe']
+            self.assertFalse(any(list(getattr(g,'columns',[]))==list(ge.GUSTO_COLUMNS) for g in grids))
+
     def test_technical_review_remains_available(self):
         env=setup(fixture(),technical=True); events=run(env)
         self.assertTrue(any(e[0]=='radio' for e in events)); env['compact_pending'].assert_not_called()
@@ -113,6 +123,18 @@ class PreviewFirstTests(unittest.TestCase):
     def test_failed_auto_calculation_does_not_loop(self):
         env=setup(fixture(),cached=False); env['ge'].build.side_effect=RuntimeError('synthetic')
         run(env);run(env);env['ge'].build.assert_called_once();env['error'].assert_called_once()
+
+    def test_failed_calculation_not_retried_when_snapshot_refreshes_catalog_time(self):
+        # ui.snapshot reescribe mapping_snapshot_* con otra hora; antes eso cambiaba la llave
+        # del intento y cada rerun volvía a consultar Toast y Gusto.
+        env=setup(fixture(),cached=False); env['ge'].build.side_effect=RuntimeError('synthetic')
+        snap=env['ui'].snapshot.return_value
+        def refreshed(*args):
+            for c in w.COMPANIES: env['found'][c][1]['time']+=env['timedelta'](seconds=1)
+            return snap
+        env['ui'].snapshot.side_effect=refreshed
+        run(env);run(env);run(env)
+        env['ge'].build.assert_called_once();env['error'].assert_called_once()
 
     def test_no_false_preview_if_reports_missing(self):
         env=setup(fixture(),loaded=False,cached=False); events=run(env)
