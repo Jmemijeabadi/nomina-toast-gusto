@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 from copy import deepcopy
 import json
 import re
+import payroll_exceptions as ex
 from gusto_client import GustoError, uuid
 from gusto_export import norm, GUSTO_COLUMNS
 from gusto_sync import title
@@ -119,14 +120,17 @@ def dynamic_template(roster, company_id):
 
 
 def decision(kind, source, target, reason):
-    if kind not in ('employee','job','employee_exclusion','job_pending','employee_pending','individual_job','individual_job_pending') or not text(source) or not text(reason):
+    if kind not in (*ex.KINDS,'employee','job','employee_exclusion','job_pending','employee_pending','individual_job','individual_job_pending') or not text(source) or not text(reason):
         raise GustoError('Decisión incompleta: se requiere motivo.')
     if len(text(reason))>300: raise GustoError('Motivo demasiado largo.')
-    return {'kind':kind,'source':text(source),'target':text(target),'reason':text(reason)}
+    d={'kind':kind,'source':text(source),'target':text(target),'reason':text(reason)}
+    if kind in ex.KINDS: ex.validated_change(d)
+    return d
 
 
 def apply_decision(state,d):
     out=deepcopy(state); kind=d['kind']; source=d['source']; target=d['target']
+    if kind in ex.KINDS: return ex.apply(out,d)
     if kind.startswith('individual_job'):
         from gusto_audit_v7 import parse_key
         parse_key(source)
@@ -280,7 +284,7 @@ class MappingStore:
             for r,t,b in rows:
                 event=self.unseal(b)
                 for d in event['decisions']:
-                    group='individual_jobs' if d['kind'].startswith('individual_job') else 'employees' if d['kind'].startswith('employee') else 'jobs'
+                    group=ex.GROUPS.get(d['kind']) or ('individual_jobs' if d['kind'].startswith('individual_job') else 'employees' if d['kind'].startswith('employee') else 'jobs')
                     previous=event['before'].get(group,{}).get(d['source'],{})
                     out.append({'Revisión':r,'UTC':str(t),'Operador (declarado)':event['operator'],
                         'Tipo':d['kind'],'Origen Toast':d['source'],'Destino':d['target'],

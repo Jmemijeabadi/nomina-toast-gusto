@@ -81,7 +81,8 @@ def job_options(data, employee):
 
 def tip_action(reason):
     return {
-        'nombre_ambiguo':'Verifica cuál registro de Toast corresponde al empleado. Corrige el nombre o los registros duplicados en origen; no elijas por importe.',
+        'nombre_ambiguo':'Confirma el destinatario exacto con evidencia del reparto de Toast en Excepciones del periodo; no elijas por importe.',
+        'confirmacion_propina_no_vigente':'Revisa o retira el destinatario guardado; el vínculo ya no es válido.',
         'nombre_no_encontrado':'Comprueba el nombre del reporte contra el empleado de Toast. Corrige el origen y descarga el reporte nuevamente.',
         'vinculo_no_verificado':'Vincula la persona correcta en Incidencias o Directorio.',
         'puesto_sin_equivalencia':'Revisa el puesto de esta persona en Incidencias o Directorio.',

@@ -66,3 +66,32 @@ Pruebas: `python -m unittest discover -q`. No incluir datos de nómina reales ni
 ### RC3: CSV completo en ambas LLC
 
 El flujo `app.py` usa `complete_csv=True` para generar y revalidar. Las propinas de Bonita dejan de quedar en una lista manual: las partidas verificadas se serializan en las columnas existentes de Gusto. Los controles se aplican según `tip_delivery` de la corrida, no según la constante legacy. La aprobación exige cero captura manual. Los ajustes posteriores a la importación son responsabilidad de Gusto y su operador; no reimportar sin revisar. Ver la sección RC3 de `ENTREGA_PILOTO.md`, que reemplaza las instrucciones anteriores de captura manual.
+
+## RC3 — Excepciones por periodo (app.py)
+
+Esta actualización conserva los vínculos de personas y puestos, las credenciales OAuth, las dos plantillas Smart Import y los controles de exportación. No se ejecutan escrituras de nómina en Gusto o Toast. No requiere migración SQL: utiliza el estado y las auditorías cifrados existentes de Neon, por empresa y ubicación.
+
+### Casos con identidad vinculada, pero sin destino laboral
+
+En **Incidencias** (también en **Directorio**), selecciona al empleado. En la tarjeta **Registrar seguimiento de esta incidencia**, indica operador, acción y justificación/referencia de evidencia, y pulsa **Guardar seguimiento**. Las acciones distinguen corrección en Gusto, revisión administrativa, declaración de pago separado, corrección de Toast y revisión de tarifa. Se guardan exclusivamente para el periodo seleccionado; las cantidades observadas se registran junto a la decisión cuando están disponibles. Si no existe corrida vigente, las horas retenidas, primas y propinas no se presentan como cero: se registran como desconocidas. El dato `source_hours` representa horas observadas en el análisis, no necesariamente horas retenidas.
+
+**Importante:** este seguimiento no verifica un pago externo, no certifica una tarifa ni convierte una incidencia abierta en una obligación atendida. Un pago separado declarado debe contrastarse con evidencia real; esta versión no incorpora verificación de pagos externos ni una dispensa para liberar archivos incompletos. Para desbloquear el archivo de pago, corrige los datos de origen que correspondan, consulta nuevamente y genera la vista previa; conserva las obligaciones sin destino bloqueadas. No reactives a un ex empleado solo para superar una prueba histórica. Los periodos ya procesados no se pueden liberar para pago.
+
+### Propinas ambiguas
+
+1. Guarda los dos CSV originales de Tips Manager en **Propinas**.
+2. En **Revisar y exportar**, calcula la vista previa. Baja a **Excepciones del periodo**.
+3. En una fila con nombre ambiguo, comprueba los candidatos exactos de Toast, sus horas y puestos y su vínculo Gusto. Solo pueden elegirse registros vinculados con destino laboral autorizado en esa misma empresa. Selecciona al destinatario únicamente si verificaste el reparto original, indica el motivo y guarda.
+4. Calcula otra vez. El motor vuelve a validar la identidad, el puesto y cada componente monetario con las reglas existentes. Un destino inválido permanece retenido. No se modifica el reparto de Toast ni se asignan automáticamente las cuentas de sistema. El motivo de traza `nombre_confirmado_por_operador` identifica la decisión explícita; `confirmacion_propina_no_vigente` indica que dejó de ser aplicable.
+
+La decisión está ligada a empresa, ubicación, periodo, SHA-256 del archivo original, número y huella de la fila, GUID de Toast y UUID Gusto. Un archivo modificado o un periodo diferente no reutiliza la confirmación. No se infiere una identidad a partir del importe de propina. Para cuentas de sistema (por ejemplo Online Ordering), documenta el seguimiento y corrige el reparto en Toast con el responsable; no se fuerza un destinatario.
+
+### Trazabilidad y retiro
+
+Cada cambio utiliza el mecanismo de revisión compare-and-swap, cifrado y lectura posterior al guardado ya utilizado por los vínculos. En **Revisar y exportar → Excepciones del periodo → Retirar decisiones de este periodo / historial**, puedes retirar un seguimiento o una confirmación de fila, incluso de un archivo sustituido. El evento queda en `payroll_mapping_audit`; las identidades y equivalencias no se tocan. El historial de la interfaz muestra hasta las últimas 30 revisiones de la sucursal. Retirar no borra el historial ni restaura automáticamente una revisión completa. No borres ni modifiques `gusto_oauth_sessions`.
+
+### Archivos de validación histórica
+
+Después de calcular una vista previa vigente, abre **Descargar archivos de revisión (NO IMPORTAR)** y confirma el aviso. El ZIP incluye dos CSV con las cantidades calculadas, encabezados `revision_...` y una columna `NO_IMPORTAR`, además de un aviso. Sirven para comparar contenido, incluso con periodos históricos o bloqueados. **No son plantillas Smart Import y no deben importarse.** Los botones de descarga real, con sus encabezados originales, siguen sujetos a todas las validaciones anteriores y a aprobación fresca de una nómina regular pendiente. No se cambia el alcance: la operación termina al entregar ambos CSV válidos, antes de los ajustes manuales en Gusto.
+
+El diagnóstico JSON incluye conteos de seguimientos y confirmaciones por periodo, sin las justificaciones privadas ni nombres; `stale_run` comprueba las entradas vigentes en lugar de marcar siempre `true`. Los importes de seguimiento pueden quedar desactualizados después de una corrección; son evidencia administrativa del momento del registro, no una nueva fuente de pago.

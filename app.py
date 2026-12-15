@@ -19,6 +19,8 @@ import gusto_export as ge
 import toast_payroll as tp
 import payroll_workspace as w
 import payroll_resolution as guided
+import payroll_exceptions as ex
+import payroll_exceptions_ui as exui
 import gusto_history as gh
 import gusto_history_compare as hc
 from gusto_debug import Aliases, report as debug_report
@@ -159,6 +161,24 @@ def save(l,d,store,kind,source,target,actor):
     except Exception as e:
         S.pop('expert_case_reset',None); error('mapping_save:'+l['company'],e)
 
+def save_resolution(c, found, kind, source, target, reason, actor):
+    l,d,_,store,_=found[c]
+    invalidate()
+    try:
+        ui._save(store,d,l,kind,source,target,reason,actor,'mapping_snapshot_'+c)
+    except Exception as e:
+        error('exception_save:'+c,e)
+
+
+def person_follow_up(c,g,found,actor):
+    period=S['expert_selected_period']; run=S.get('expert_run') or {}
+    context={'source_hours':round(found[c][2]['people'].get(g,0),2),'held_hours':None,'held_tips':None,'held_premium':None}
+    if run and run.get('period')==period and run.get('revisions')=={cc:v[1]['revision'] for cc,v in found.items()} and run.get('identity')==gs.connection_identity() and now()-run['created']<timedelta(minutes=15):
+        held=[r for r in run['result'].get('held_back',[]) if r.get('toast_guid')==g]
+        for k,src in [('held_hours','horas'),('held_tips','tips'),('held_premium','prima')]: context[k]=round(sum(float(r.get(src) or 0) for r in held),2)
+    exui.follow_up(c,found[c][1],actor,period,'employee',g,lambda c,k,src,tgt,reason,op:save_resolution(c,found,k,src,tgt,reason,op),context=context)
+
+
 def person_panel(c,g,found,actor,allow_correction=False):
     l,d,a,store,summary=found[c]; e=d['effective']; people={gm.text(t.get('guid')):t for t in d['people'] if t.get('guid')}; t=people.get(g,{})
     mapping=e['employees'].get(g,{}); code=mapping.get('gusto_employee_id'); roster=d['roster']+d.get('historical',[]); idx={x['uuid']:x for x in roster}
@@ -223,7 +243,9 @@ def person_panel(c,g,found,actor,allow_correction=False):
             with st.expander('Otras coincidencias (solo investigación)'):
                 st.dataframe(pd.DataFrame(evidence,columns=['Empresa','Empleado','Estado','Evidencia']),hide_index=True)
                 st.caption('No son destinos de pago autorizados para esta sucursal.')
-        if not linked or dest!=linked['uuid']: return
+        if not linked or dest!=linked['uuid']:
+            person_follow_up(c,g,found,actor)
+            return
     else:
         flag('Identidad vinculada','good'); st.caption('Gusto: '+gm.name(linked))
         left,right=st.columns(2)
@@ -243,6 +265,7 @@ def person_panel(c,g,found,actor,allow_correction=False):
         if causes: st.caption('Motivos: '+'; '.join(causes))
         state_label=next((r['Estado'] for r in e['status'] if r['GUID Toast']==g),'')
         if state_label: st.caption(state_label)
+        person_follow_up(c,g,found,actor)
         return
     # Keep each case in the same employee workspace, not a separate catalog screen.
     roles={gm.text(j.get('guid')):gm.text(j.get('title')) for j in d['jobs'] if not j.get('deleted')}
@@ -273,6 +296,8 @@ def person_panel(c,g,found,actor,allow_correction=False):
         elif category in ('time','unchecked','salaried'):
             st.warning(guided.ACTIONS[category][0]+' · '+fmt(r['hours'])+' h. '+guided.ACTIONS[category][1])
     if not cases: st.success('Sin incidencias previas para este registro.')
+    if cases or ex.case_key(S['expert_selected_period'],'employee',g) in d['state'].get('period_exceptions',{}):
+        person_follow_up(c,g,found,actor)
 
 if not gs.configured(): st.error('La conexión de Gusto no está configurada. Contacta al administrador.'); st.stop()
 if S.get('expert_identity')!=gs.connection_identity():
@@ -304,12 +329,15 @@ if page=='Configuración':
         if failures: st.warning('Consulta parcial: '+', '.join(failures))
         else: st.success('Calendario consultado.')
     run=S.get('expert_run',{}); period=run.get('period') or S.get('expert_selected_period') or tp.previous_closed_pay_period()[:2]
-    analysis={}
-    for c,(_,d,a,_,summary) in verified(period).items():
+    analysis={}; found_debug=verified(period)
+    for c,(_,d,a,_,summary) in found_debug.items():
         analysis[c]={**a,'fresh':True,'tips_manager_loaded':c in run.get('reports',{}),'dashboard':summary,'historical_count':len(d.get('historical',[])),'catalog_changes':d.get('catalog_changes'),'issues':pf.period_issues(d,a),'salary':av.salary_audit(d,a),'individual_jobs':d['effective'].get('individual_jobs',{}),'review':pf.reverse_queue(d,tp.load_employee_map(),a)}
     try:
-        payload=debug_report(S.get('debug_catalogs_v5',{}),run.get('result'),period,S.get('debug_errors_v5',{}),'managed',stale=True,alias_key=ui.alias_key(),run_period=S.get('debug_run_period_v5'),analysis=analysis)
-        payload['app_version']='Payroll Workspace RC3 identidad y puestos'; payload['workspace']={'companies_verified':list(analysis),'calendar_states':{c:v['state'] for c,v in w.period_state(S.get('expert_calendars',{}),period).items()},'approval_in_session':bool(S.get('expert_approval')),'result_in_session':bool(run)}
+        debug_reports,debug_errors=w.validate_saved_reports(S.get('expert_tip_inputs',{}),period,roster_names(found_debug))
+        valid_debug=bool(run and len(found_debug)==len(C) and len(debug_reports)==len(C) and not debug_errors and run.get('period')==period and run.get('revisions')=={c:v[1]['revision'] for c,v in found_debug.items()} and run.get('identity')==gs.connection_identity() and run.get('reports')=={c:r['digest'] for c,r in debug_reports.items()} and now()-run['created']<timedelta(minutes=15))
+        payload=debug_report(S.get('debug_catalogs_v5',{}),run.get('result'),period,S.get('debug_errors_v5',{}),'managed',stale=not valid_debug,alias_key=ui.alias_key(),run_period=S.get('debug_run_period_v5'),analysis=analysis)
+        payload['app_version']='Payroll Workspace RC3 excepciones'; payload['workspace']={'companies_verified':list(analysis),'calendar_states':{c:v['state'] for c,v in w.period_state(S.get('expert_calendars',{}),period).items()},'approval_in_session':bool(S.get('expert_approval')),'result_in_session':bool(run)}
+        payload['workspace']['period_exceptions']={c:{'follow_up_count':len(ex.period_records(d['state'],'period_exceptions',period)),'tip_confirmations_count':len(ex.period_records(d['state'],'tip_rows',period))} for c,(_,d,_,_,_) in found_debug.items()}
         st.download_button('Descargar diagnóstico técnico',json.dumps(payload,ensure_ascii=False,indent=2,allow_nan=False),f'diagnostico_workspace_{period[0]}_{period[1]}.json',mime='application/json')
     except Exception as e: error('debug_export',e)
     st.caption('Los mapas CSV del repositorio siguen disponibles en V9 para administración. Gusto permanece en solo lectura.')
@@ -526,6 +554,7 @@ with st.container(border=True):
         try:
             with st.spinner('Calculando y conciliando horas, primas y propinas…'):
                 t=toast(); locations=S['expert_locations']; snapshot=ui.snapshot(t,locations)
+                snapshot['tip_report_digests']=report_hash
                 result=ge.build(t,*period,{c:v['rows'] for c,v in reports.items()},companias=set(C),mapping_snapshot=snapshot,complete_csv=True)
                 if ui.current_revisions(locations)!=snapshot['revisions']: raise RuntimeError('Mapeos cambiaron.')
                 result['mapping_v4']={k:snapshot[k] for k in ('revisions','templates','issues','cross','identity')}; result['mapping_v4']['period']=tuple(map(str,period))
@@ -574,6 +603,53 @@ with st.container(border=True):
                 st.warning('Revisa los destinos recuperados: nombre legal y horas de origen concordantes; puesto único de captura para propinas cuando procede. No se modificaron puestos laborales ni mapeos.')
                 st.dataframe([display_tip(r) for r in recovered],hide_index=True)
         else: st.info('Sin trazabilidad disponible; calcula nuevamente.')
+    st.subheader('Excepciones del periodo')
+    exception_actor=st.text_input('Operador de excepciones',value=S.get('expert_operator_saved',''),key='exception_review_actor')
+    saved_notes=[]
+    for c,(_,d,a,_,_) in found.items():
+        people={gm.text(t.get('guid')):t for t in d['people']}
+        for key,decision in ex.period_records(d['state'],'period_exceptions',period).items():
+            _,_,kind,subject=json.loads(key)
+            saved_notes.append({'Sucursal':LABEL[c],'Incidencia':gm.toast_name(people.get(subject,{})) if kind=='employee' else 'Cuenta de sistema / fila de reporte','Seguimiento':ex.STATUSES[ex.note_details(decision['target'])['status']],'Justificación':decision['reason'],'Importes observados':json.dumps(ex.note_details(decision['target'])['amounts'],ensure_ascii=False)})
+    if saved_notes:
+        st.dataframe(saved_notes,hide_index=True)
+        st.caption('Seguimientos administrativos: no son comprobantes de pago ni sustituyen las validaciones de la corrida.')
+    if trace:
+        for r in trace:
+            c=r['company']
+            key=ex.row_key(period,reports[c]['digest'],r['row'],reports[c]['rows'][r['row']-2])
+            if ((r['reason'] in ('nombre_ambiguo','confirmacion_propina_no_vigente','cuenta_sistema') and any(abs(r[k])>.005 for k in ('cash','non_cash','gratuity'))) or key in found[c][1]['state'].get('tip_rows',{})):
+                exui.tip_panel(r,found,reports,period,exception_actor,lambda c,k,src,tgt,reason,op:save_resolution(c,found,k,src,tgt,reason,op))
+    with st.expander('Retirar decisiones de este periodo / historial'):
+        decisions={}; descriptions={}
+        for c,(_,d,_,_,_) in found.items():
+            people={gm.text(t.get('guid')):t for t in d['people']}
+            for group in ('period_exceptions','tip_rows'):
+                for key,decision in ex.period_records(d['state'],group,period).items():
+                    parts=json.loads(key); k=(c,group,key); decisions[k]=decision
+                    if group=='tip_rows': label='Propinas, fila '+str(parts[3])+' · archivo '+parts[2][:10]
+                    elif parts[2]=='employee': label=gm.toast_name(people.get(parts[3],{})) or 'Registro Toast no disponible'
+                    else: label='Seguimiento de cuenta de sistema'
+                    descriptions[k]=LABEL[c]+' · '+label
+        if decisions:
+            chosen=st.selectbox('Registro guardado',[None,*decisions],format_func=lambda k:'Seleccionar registro' if k is None else descriptions[k],key='exception_revoke_choice')
+            if chosen:
+                st.text(decisions[chosen]['reason'])
+                if st.button('Retirar decisión seleccionada',disabled=not exception_actor.strip(),key='exception_revoke'):
+                    c,group,key=chosen
+                    save_resolution(c,found,'tip_row_clear' if group=='tip_rows' else 'period_exception_clear',key,'','Decisión retirada; se conserva historial.',exception_actor)
+        else: st.caption('Sin decisiones de excepción guardadas para este periodo.')
+        history_company=st.selectbox('Sucursal para historial',C,format_func=LABEL.get,key='exception_history_company')
+        if st.button('Consultar historial en Neon',key='exception_history_read'):
+            try:
+                history=[r for r in found[history_company][3].history() if r['Tipo'] in ex.KINDS and json.loads(r['Origen Toast'])[:2]==list(map(str,period))]
+                st.dataframe(history,hide_index=True) if history else st.info('Sin eventos de excepción en las últimas 30 revisiones.')
+            except Exception as e: error('exception_history',e)
+    with st.expander('Descargar archivos de revisión (NO IMPORTAR)'):
+        st.warning('Archivos de prueba, posiblemente incompletos. Los encabezados son diferentes a Smart Import de forma intencional. No deben subirse a Gusto.')
+        test_ack=st.checkbox('Entiendo que son únicamente para validar el contenido.',key='test_ack_'+run['sig'])
+        if test_ack:
+            st.download_button('Descargar ZIP de revisión — NO IMPORTAR',ex.review_zip(result,period),f'NO_IMPORTAR_revision_{period[0]}_{period[1]}.zip',mime='application/zip',key='review_zip_'+run['sig'])
     with st.expander('Detalle de empleados y archivos'):
         for c,fs in result.get('by_company',{}).items(): st.write(LABEL.get(c,c)); st.dataframe(fs,hide_index=True)
     manual=result.get('tips_a_mano_por_renglon') or []; salaried=[s for ss in result.get('gusto_shift_snapshot',{}).values() for s in ss if s.get('salaried')]
@@ -598,6 +674,7 @@ with st.container(border=True):
                 failures=refresh_calendar(); latest=w.period_state(S['expert_calendars'],period)
                 if failures or not w.pending_period(latest) or latest!=states: raise RuntimeError('Estado de nómina modificado.')
                 t=toast(); locations=S['expert_locations']; snapshot=ui.snapshot(t,locations)
+                snapshot['tip_report_digests']=report_hash
                 if snapshot['revisions']!=revisions: raise RuntimeError('Revisión modificada.')
                 fresh_result=ge.build(t,*period,{c:v['rows'] for c,v in reports.items()},companias=set(C),mapping_snapshot=snapshot,complete_csv=True)
                 fresh_result['mapping_v4']={k:snapshot[k] for k in ('revisions','templates','issues','cross','identity')}

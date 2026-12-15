@@ -2470,7 +2470,8 @@ class TestPorQueNoEntraAlCSV(ConEscenario):
         """La lista de retenidos ahora depende de build_maps. Si ese archivo
         cambia, un resultado guardado en la sesion ya no es el de este codigo."""
         huella = hashlib.sha256()
-        for modulo in (gusto_export, ca_overtime, toast_payroll, build_maps):
+        import payroll_exceptions
+        for modulo in (gusto_export, ca_overtime, toast_payroll, build_maps, payroll_exceptions):
             with open(modulo.__file__, "rb") as handle:
                 huella.update(handle.read())
         self.assertEqual(gusto_export.VERSION_DEL_RESULTADO, huella.hexdigest()[:12])

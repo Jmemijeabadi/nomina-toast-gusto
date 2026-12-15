@@ -108,3 +108,7 @@ La entrega local no certifica aceptación real de Smart Import: las pruebas son 
 ## Consolidación de entrada única
 
 Ejecutar `streamlit run app.py`. En una actualización de un repositorio existente, eliminar los antiguos archivos de entrada `app_expert.py` y `app_legacy.py` del repositorio (extraer un ZIP no elimina archivos anteriores). Cambiar el Main file path del despliegue a `app.py`. Mantener los secretos y la configuración vigente. Las pruebas exclusivas de la interfaz retirada se retiraron y las comprobaciones aplicables se trasladaron a la interfaz actual; los tests de cálculo y exportación siguen vigentes.
+
+### Actualización RC3: excepciones
+
+Usar `app.py` como único punto de entrada. Se añadieron seguimiento por periodo, confirmación explícita de fila ambigua de propinas, retiro auditable y descarga de revisión con formato deliberadamente distinto de Smart Import. No se requiere migración de Neon ni cambiar Secrets. Los seguimientos no autorizan omitir obligaciones ni verifican pagos externos. No se libera una nómina histórica o con bloqueos; revisar las instrucciones en README_WORKSPACE.md. Validación local con datos sintéticos, sin conexión a sistemas de producción.

@@ -62,7 +62,7 @@ def current_revisions(locations):
 
 
 def snapshot(toast, locations):
-    employees={}; jobs={}; individual_jobs={}; templates={}; verified=set(); revisions={}; rosters={}; issues=[]
+    employees={}; jobs={}; individual_jobs={}; identity_links={}; tip_rows={}; templates={}; verified=set(); revisions={}; rosters={}; issues=[]
     for location in locations:
         if not location['configured']: continue
         if location['company'] not in gs.COMPANIES: raise GustoError('Empresa sin integración Gusto V4.')
@@ -72,6 +72,7 @@ def snapshot(toast, locations):
             record_error('catalog:'+company,e); raise
         st.session_state['mapping_snapshot_'+company]=data
         e=data['effective']
+        identity_links.update(e['identity_links']); tip_rows[company]=data['state'].get('tip_rows',{})
         if company in templates or set(employees)&set(e['employees']): raise GustoError('Sucursales o GUID ambiguos: no se genera.')
         employees.update(e['employees']); jobs.update(e['jobs']); individual_jobs.update(e['individual_jobs']); templates[company]=e['template']; verified.update(e['verified']); revisions[company]=data['revision']; rosters[company]=data['roster']
         issues.extend([dict(x,Empresa=gs.COMPANIES[company]) for x in e['issues']])
@@ -96,7 +97,7 @@ def snapshot(toast, locations):
             if labels not in cross: cross.append(labels)
     # Do not keep contact data in the run snapshot.
     clean_rosters={c:[{k:v for k,v in e.items() if k not in ('email','work_email')} for e in r] for c,r in rosters.items()}
-    return dict(employees=employees,jobs=jobs,individual_jobs=individual_jobs,templates=templates,verified=verified,revisions=revisions,rosters=clean_rosters,issues=issues,cross=cross,identity=gs.connection_identity())
+    return dict(employees=employees,jobs=jobs,individual_jobs=individual_jobs,identity_links=identity_links,tip_rows=tip_rows,templates=templates,verified=verified,revisions=revisions,rosters=clean_rosters,issues=issues,cross=cross,identity=gs.connection_identity())
 
 
 def invalidate():

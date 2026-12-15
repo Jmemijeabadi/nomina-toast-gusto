@@ -98,7 +98,7 @@ from toast_payroll import (FIRST_MEAL_WAIVER_CEILING_HOURS, GUSTO_COMPANIES,
 def _version_del_codigo() -> str:
     huella = hashlib.sha256()
     for fuente in (__file__, ca_overtime.__file__, toast_payroll.__file__,
-                   build_maps.__file__):
+                   build_maps.__file__, os.path.join(os.path.dirname(__file__), "payroll_exceptions.py")):
         with open(fuente, "rb") as h:
             huella.update(h.read())
     return huella.hexdigest()[:12]
@@ -2144,6 +2144,8 @@ def build(client: ToastClient, start: date, end_inclusive: date,
             method = "nombre_legacy"
             if mapping_snapshot is not None:
                 guid, method = tip_identity(candidates, employees, mapping_snapshot['verified'], worked, role_hours, raw)
+                from payroll_exceptions import choose_tip
+                guid, method = choose_tip(mapping_snapshot, company, (start,end_inclusive), index, raw, candidates, employees, guid, method)
             trace.update(toast_guid=guid, reason=method)
             if not guid:
                 trace['status'] = 'sin_destino'
@@ -2177,7 +2179,7 @@ def build(client: ToastClient, start: date, end_inclusive: date,
                 if mapping_snapshot is not None:
                     title = single_tip_capture_title(titles, employee, guid, raw, role_hours,
                         mapping_snapshot.get('individual_jobs',{}), jobs, location['short'])
-                    if title:
+                    if title and method != 'nombre_confirmado_por_operador':
                         method = 'captura_propina_puesto_unico'
             if not title:
                 trace['status'] = 'sin_destino'
