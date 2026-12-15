@@ -139,3 +139,48 @@ def release_reasons(*,states, reports, current, result, approved, checks, closed
     if not checks: reasons.append('Falta revisar y confirmar las partidas especiales y el resultado.')
     if not approved: reasons.append('Falta aprobación explícita de esta corrida.')
     return list(dict.fromkeys(reasons))
+
+# Navigation and session-only report persistence; no storage of report bytes in Neon.
+NAVIGATION = {
+    'Resumen': 'Consulta el periodo y sigue los pasos necesarios para preparar la nómina.',
+    'Incidencias': 'Resuelve los problemas de identidad, puesto, tarifa y marcajes de cada empleado.',
+    'Propinas': 'Carga y valida los reportes de propinas distribuidas de ambas sucursales.',
+    'Revisar y exportar': 'Calcula, verifica los totales y aprueba los archivos para importar a Gusto.',
+    'Directorio': 'Busca empleados y consulta o corrige sus correspondencias entre Toast y Gusto.',
+    'Historial': 'Consulta los periodos y estados de nómina registrados en Gusto.',
+    'Configuración': 'Administra preferencias y descarga información para soporte técnico.',
+}
+
+
+def saved_report(name, raw, period, company, manually_verified=False):
+    return {'name':name,'raw':bytes(raw),'period':tuple(period),'company':company,'digest':sha256(raw).hexdigest(),'manual':bool(manually_verified)}
+
+
+def validate_saved_reports(inputs, period, names):
+    """Revalidate saved bytes against current period/company/catalog each screen visit."""
+    reports, errors = {}, {}
+    for c in COMPANIES:
+        if c not in inputs: continue
+        try:
+            item=inputs[c]
+            if item['company']!=c or item['period']!=tuple(period) or item['digest']!=sha256(item['raw']).hexdigest():
+                raise ValueError('El reporte guardado no corresponde al periodo o sucursal. Carga el archivo correcto.')
+            reports[c]=report(item['name'],item['raw'],period,c,names,item['manual'])
+        except ValueError as e: errors[c]=str(e)
+        except Exception: errors[c]='No se pudo validar el reporte guardado. Cárgalo nuevamente.'
+    if len(reports)==len(COMPANIES) and len({r['digest'] for r in reports.values()})!=len(COMPANIES):
+        errors['duplicate']='Los dos reportes son idénticos. Corrige los archivos antes de calcular.'
+    return reports,errors
+
+
+def next_steps(queue,reports,issues,current,blockers,pending):
+    """UI status only; release_reasons remains the independent release gate."""
+    n=len(queue); missing=len(COMPANIES)-len(reports)
+    return [
+        ('Resolver incidencias',f'{n} registros de empleado requieren atención.' if n else 'No se encontraron incidencias previas; falta el cuadre final.',
+         'Requiere revisión' if n else 'Análisis sin alertas','warn' if n else 'good','Incidencias','Resolver' if n else 'Consultar'),
+        ('Cargar propinas','Corrige los reportes inválidos o duplicados.' if issues else f'{len(reports)} de 2 reportes validados para el periodo.',
+         'Corregir reportes' if issues else 'Faltan reportes' if missing else 'Reportes validados','bad' if issues else 'warn' if missing else 'good','Propinas','Cargar' if missing or issues else 'Consultar'),
+        ('Calcular y revisar','Periodo histórico o no confirmado: solo revisión, sin liberación para pago.' if not pending else 'Corrige los bloqueos de la corrida.' if current and blockers else 'Revisa y aprueba la vista previa.' if current else 'Calcula los importes y comprueba el cuadre.',
+         'Solo revisión' if not pending else 'Con bloqueos' if current and blockers else 'Vista previa disponible' if current else 'Por calcular','neutral' if not pending else 'bad' if current and blockers else 'neutral','Revisar y exportar','Abrir resultado' if current else 'Revisar nómina'),
+    ]

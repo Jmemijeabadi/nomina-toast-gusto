@@ -20,7 +20,7 @@ import toast_payroll as tp
 import payroll_workspace as w
 from gusto_debug import Aliases, report as debug_report
 
-st.set_page_config(page_title='Nómina · Tacos El Franc',page_icon='💳',layout='wide',initial_sidebar_state='collapsed')
+st.set_page_config(page_title='Nómina · Tacos El Franc',page_icon='💳',layout='wide',initial_sidebar_state='expanded')
 S=st.session_state
 C=w.COMPANIES
 LABEL=w.LABEL
@@ -44,7 +44,7 @@ def access():
     st.stop()
 access()
 st.markdown('''<style>
-.block-container{max-width:1180px;padding-top:2rem;padding-bottom:3rem}
+.block-container{max-width:1440px;padding-top:2rem;padding-bottom:3rem} [data-testid="stSidebar"]{background:#f3f6fb} .navbrand{background:#172b4d;color:white;padding:18px;border-radius:12px;margin-bottom:12px} .navbrand strong{display:block;font-size:1.25rem} .navbrand small{color:#cbd5e1} .workspace-note{color:#475569;font-size:.9rem}
 h1{font-size:2.15rem!important;letter-spacing:-.05em;margin-bottom:0!important}h2{font-size:1.4rem!important;letter-spacing:-.025em}h3{font-size:1.1rem!important}
 [data-testid="stVerticalBlock"]{gap:.65rem}[data-testid="stMetric"]{border:1px solid #e2e8f0;padding:14px;border-radius:10px;background:white}
 [data-testid="stSidebar"]{border-right:1px solid #e2e8f0}.eyebrow{font-size:.73rem;letter-spacing:.12em;text-transform:uppercase;color:#64748b;font-weight:700}
@@ -167,14 +167,27 @@ def person_panel(c,g,found,actor,allow_correction=False):
 
 if not gs.configured(): st.error('La conexión de Gusto no está configurada. Contacta al administrador.'); st.stop()
 if S.get('expert_identity')!=gs.connection_identity():
-    invalidate(); S.pop('expert_calendars',None); S.pop('expert_locations',None); S['mapping_analysis_v6']={}; S['expert_identity']=gs.connection_identity()
+    invalidate(); S.pop('expert_calendars',None); S.pop('expert_locations',None); S['mapping_analysis_v6']={}; S['expert_identity']=gs.connection_identity(); S.pop('expert_tip_inputs',None)
 notice=S.pop('mapping_notice_v5',None)
 if notice: st.success('Correspondencia guardada y verificada. Los pendientes se actualizaron.')
-st.markdown('<div class="eyebrow">Tacos El Franc / Operaciones</div>',unsafe_allow_html=True)
-head,nav=st.columns([1,1.5],vertical_alignment='center'); head.title('Nómina')
-with nav: page=st.radio('Sección',['Nómina','Empleados','Historial','Configuración'],horizontal=True,label_visibility='collapsed',key='expert_page')
+# One persistent navigation surface; only the selected screen is rendered.
+NAV=w.NAVIGATION
+if S.get('expert_nav') not in NAV: S['expert_nav']='Resumen'
+def go(page): S['expert_nav']=page
+with st.sidebar:
+    st.markdown('<div class="navbrand"><small>TACOS EL FRANC</small><strong>Payroll</strong><small>Toast ↔ Gusto</small></div>',unsafe_allow_html=True)
+    page=st.radio('Navegación',list(NAV),key='expert_nav',label_visibility='collapsed')
+    st.divider()
+    side_status=st.empty()
+    st.caption('Gusto: solo lectura · Sin ejecución de pagos')
+    if st.button('Cerrar sesión',key='expert_logout'):
+        S.clear(); st.rerun()
+st.markdown('<div class="eyebrow">Operaciones / Nómina</div>',unsafe_allow_html=True)
+st.title(page)
+st.caption(NAV[page])
 if page=='Configuración':
-    st.subheader('Administración'); st.caption('Conexiones, soporte y nombre del operador. No es parte del proceso diario.')
+    side_status.caption('Administración y soporte')
+    st.subheader('Preferencias y soporte'); st.caption('Las conexiones se administran mediante los Secrets existentes.')
     S['expert_operator_saved']=st.text_input('Nombre del operador',value=S.get('expert_operator_saved',''),key='expert_config_operator')
     st.caption('El nombre es declarado, no sustituye autenticación individual. Las conexiones utilizan los Secrets existentes.')
     if st.button('Actualizar calendario Gusto'):
@@ -193,6 +206,7 @@ if page=='Configuración':
     st.caption('Los mapas CSV del repositorio siguen disponibles en V9 para administración. Gusto permanece en solo lectura.')
     st.stop()
 if not S.get('expert_calendars'):
+    side_status.info('Calendario pendiente de consultar')
     if S.get('expert_calendar_errors'): st.warning('No se pudo consultar: '+', '.join(S['expert_calendar_errors']))
     st.write('Consulta el calendario para identificar el periodo pendiente de pago.')
     if st.button('Consultar periodos',type='primary'):
@@ -203,6 +217,7 @@ if not S.get('expert_calendars'):
 cal=S['expert_calendars']; options=w.period_options(cal,closed)
 if S.get('expert_calendar_errors'): st.warning('Consulta parcial: '+', '.join(S['expert_calendar_errors']))
 if page=='Historial':
+    side_status.caption('Consulta de periodos anteriores')
     st.subheader('Periodos en Gusto'); st.caption('Estado consultado en Gusto. No es un registro de aprobaciones locales.')
     if st.button('Actualizar historial'): refresh_calendar(); st.rerun()
     st.dataframe([{'Periodo':f'{a:%d/%m/%Y} – {b:%d/%m/%Y}','Empresa':LABEL[c],'Estado':{'pending':'Pendiente','processed':'Procesada','unknown':'No identificado'}[v['state']],'Cheque':v['check']} for (a,b) in options for c,v in w.period_state(cal,(a,b)).items()],hide_index=True)
@@ -213,10 +228,18 @@ preferred=(pending or options)[0]
 if S.get('expert_period') not in options: S['expert_period']=preferred
 pcol,acol=st.columns([3,1],vertical_alignment='bottom')
 with pcol: period=st.selectbox('Periodo de pago',options,format_func=lambda p:f'{p[0]:%d/%m/%Y} – {p[1]:%d/%m/%Y}'+(' · pendiente' if p in pending else ' · histórico / verificar'),key='expert_period')
-if S.get('expert_selected_period')!=period: invalidate()
+if S.get('expert_selected_period')!=period:
+    invalidate(); S.pop('expert_tip_inputs',None)
+    for k in list(S):
+        if k.startswith('workspace_upload_') or k.startswith('workspace_verify_'): S.pop(k,None)
 S['expert_selected_period']=period; states=w.period_state(cal,period)
+with side_status.container():
+    st.caption('PERIODO SELECCIONADO')
+    st.write(f'{period[0]:%d/%m} – {period[1]:%d/%m/%Y}')
+    if w.pending_period(states): flag('Pendiente de preparación','warn')
+    else: flag('Histórico / verificar','neutral')
 with acol:
-    if st.button('Analizar / actualizar',type='primary',width='stretch'):
+    if st.button('Analizar periodo',type='primary',width='stretch'):
         try:
             refresh_calendar(); refresh_analysis(period)
         except Exception as e: error('analysis',e)
@@ -226,11 +249,14 @@ for col,c in zip(st.columns(2),C):
         v=states[c]; flag(LABEL[c]+' · '+{'pending':'Pendiente','processed':'Procesada','unknown':'No identificado'}[v['state']],{'pending':'good','processed':'neutral','unknown':'warn'}[v['state']]); st.caption('Cheque: '+(v['check'].strftime('%d/%m/%Y') if v['check'] else 'Sin verificar'))
 if not w.pending_period(states): st.info('Modo revisión histórica o calendario no confirmado. Puedes analizar y calcular una vista previa, pero no exportar para pago.')
 found=verified(period)
-if len(found)!=len(C): st.info('Analiza el periodo para consultar los turnos, salarios y correspondencias actuales de ambas empresas.'); st.stop()
-if page=='Empleados':
+if len(found)!=len(C):
+    st.info('Pulsa Analizar periodo para consultar ambas empresas y habilitar esta sección. Los reportes guardados en esta sesión se conservan si no cambias el periodo.')
+    if page!='Resumen': st.button('Ir al resumen',on_click=go,args=('Resumen',))
+    st.stop()
+if page=='Directorio':
     st.subheader('Directorio y correspondencias'); c=st.selectbox('Empresa',C,format_func=LABEL.get,key='expert_directory_company'); l,d,a,store,_=found[c]
     rows=gm.employee_queue(d,a['people'],False,include_archived=True)
-    q=st.text_input('Buscar empleado').casefold().strip(); rows=[r for r in rows if q in r['Toast'].casefold()]
+    q=st.text_input('Buscar empleado por nombre').casefold().strip(); show_archived=st.checkbox('Incluir registros archivados',value=False); rows=[r for r in rows if q in r['Toast'].casefold() and (show_archived or not r['archived'] or r['GUID Toast'] in a['people'])]
     if not rows: st.info('Sin resultados.'); st.stop()
     by={r['GUID Toast']:r for r in rows}; g=st.selectbox('Empleado',list(by),format_func=lambda g:by[g]['Toast']+' · '+by[g]['Estado'])
     actor=st.text_input('Operador',value=S.get('expert_operator_saved',''),key='expert_directory_actor'); S['expert_operator_saved']=actor
@@ -242,46 +268,98 @@ if page=='Empleados':
     st.stop()
 
 summ=dash.combine([v[4] for v in found.values()]); queue=[(c,g,rs) for c in C for g,rs in w.case_people(found[c][4])]
-identity=sum(any(r['category']=='identity' for r in rs) for _,_,rs in queue)
-stats=st.columns(3); stats[0].metric('Horas trabajadas',fmt(summ['total'])); stats[1].metric('Empleados por revisar',len(queue)); stats[2].metric('Horas con alertas',fmt(summ['flagged']))
-st.caption(f'{summ["people"]} registros con actividad · {identity} identidades pendientes · {fmt(summ["unverified"])} h sin comparación horaria. La auditoría previa no certifica el pago.')
-# Uploads always render so Streamlit keeps their state across the workflow.
-with st.container(border=True):
-    st.subheader('1. Reportes de propinas'); st.caption('EmployeeTipTotals · un CSV por sucursal, del periodo seleccionado.')
-    reports={}; issues=[]; names=roster_names(found)
-    for col,c in zip(st.columns(2),C):
-        with col:
-            f=st.file_uploader(LABEL[c],type=['csv'],key=f'expert_tips_{c}_{period[0]}')
+identity_count=sum(any(r['category']=='identity' for r in rs) for _,_,rs in queue)
+names=roster_names(found)
+inputs=S.setdefault('expert_tip_inputs',{})
+reports,report_errors=w.validate_saved_reports(inputs,period,names)
+issues=list(report_errors)
+revisions={c:v[1]['revision'] for c,v in found.items()}
+identity=gs.connection_identity()
+report_hash={c:r['digest'] for c,r in reports.items()}
+ready=len(reports)==len(C) and not issues and closed(period[1])
+run=S.get('expert_run'); current=bool(run and ready and run['period']==period and run['revisions']==revisions and run['identity']==identity and run['reports']==report_hash and now()-run['created']<timedelta(minutes=15))
+if run and not current: invalidate(); run=None
+if page=='Resumen':
+    stats=st.columns(3)
+    stats[0].metric('Horas trabajadas',fmt(summ['total']))
+    stats[1].metric('Personas por revisar',len(queue))
+    stats[2].metric('Reportes de propinas',f'{len(reports)}/2')
+    st.caption(f'{summ["people"]} registros con actividad · {fmt(summ["flagged"])} h con alertas · {fmt(summ["unverified"])} h sin comparación horaria')
+    st.subheader('Preparar esta nómina')
+    for title,detail,status,tone,target,button in w.next_steps(queue,reports,issues,current,w.final_reasons(run['result']) if current else [],w.pending_period(states)):
+        with st.container(border=True):
+            a,b=st.columns([3,1],vertical_alignment='center')
+            with a:
+                flag(status,tone); st.markdown('**'+title+'**'); st.caption(detail)
+            with b: st.button(button,on_click=go,args=(target,),key='go_'+target,width='stretch',type='primary' if tone in ('bad','warn') else 'secondary')
+    with st.expander('Resumen por sucursal'):
+        st.dataframe([{'Sucursal':LABEL[c],'Horas':fmt(v[4]['total']),'Horas con alertas':fmt(v[4]['flagged']),'Registros con actividad':v[4]['people']} for c,v in found.items()],hide_index=True,width='stretch')
+    st.stop()
+if page=='Propinas':
+    st.subheader('Reportes del periodo')
+    st.caption('Carga y guarda un EmployeeTipTotals CSV de cada sucursal. Los archivos guardados se conservan al navegar en esta sesión, pero no después de cerrarla o cambiar el periodo.')
+    for c in C:
+        with st.container(border=True):
+            st.markdown('**'+LABEL[c]+'**')
+            stored=inputs.get(c)
+            if c in reports: flag('Guardado · '+usd(reports[c]['total']),'good')
+            elif c in report_errors: st.error(report_errors[c])
+            else: flag('Pendiente de guardar','warn')
+            if stored:
+                st.caption(stored['name'])
+                if st.button('Quitar reporte guardado',key='remove_'+c):
+                    inputs.pop(c,None); invalidate(); S['workspace_upload_generation_'+c]=S.get('workspace_upload_generation_'+c,0)+1; st.rerun()
+            f=st.file_uploader('Seleccionar CSV · '+LABEL[c],type=['csv'],key=f'workspace_upload_{c}_{period[0]}_{S.get("workspace_upload_generation_"+c,0)}')
             if f:
-                raw=f.getvalue(); manual=False
-                try:
-                    r=w.report(f.name,raw,period,c,names)
+                raw=f.getvalue(); digest=w.sha256(raw).hexdigest()
+                # A new or invalid selection must never leave an older report eligible for release.
+                if stored and (stored['digest']!=digest or stored['name']!=f.name):
+                    inputs.pop(c,None); invalidate(); stored=None
+                manual=False; candidate=None
+                try: candidate=w.report(f.name,raw,period,c,names)
                 except ValueError as e:
                     if 'No se pudo reconocer' in str(e):
-                        manual=st.checkbox('Verifiqué la sucursal en Toast',key=f'expert_tip_verify_{c}_{w.sha256(raw).hexdigest()}')
-                    try: r=w.report(f.name,raw,period,c,names,manual)
-                    except Exception as e: r=None; issues.append(c); st.error(str(e) if isinstance(e,ValueError) else 'Reporte inválido. Descárgalo nuevamente.')
-                except Exception as e: r=None; issues.append(c); st.error('Reporte inválido. Descárgalo nuevamente.')
-                if r: reports[c]=r; flag('Reporte recibido · '+usd(r['total']),'good')
-            else: flag('Falta reporte','warn')
-    if len(reports)==2 and reports[C[0]]['digest']==reports[C[1]]['digest']: issues.append('duplicate'); st.error('Los dos archivos son idénticos. Verifica que cada uno corresponda a su sucursal.')
-    with st.expander('Cómo descargar los reportes'): st.caption('Toast → Reports → Labor → Tip management → By Day. Selecciona el periodo y exporta EmployeeTipTotals.')
+                        manual=st.checkbox('Verifiqué la sucursal en Toast',key=f'workspace_verify_{c}_{digest}')
+                        try: candidate=w.report(f.name,raw,period,c,names,manual)
+                        except ValueError as e: st.warning(str(e))
+                    else: st.error(str(e))
+                except Exception: st.error('Reporte inválido. Descárgalo nuevamente.')
+                if candidate and (not stored or c in report_errors):
+                    st.caption('Total del reporte: '+usd(candidate['total']))
+                    if st.button('Guardar reporte',key='store_'+c,type='primary'):
+                        inputs[c]=w.saved_report(f.name,raw,period,c,manual); invalidate(); st.rerun()
+    if issues and 'duplicate' in issues: st.error(report_errors['duplicate'])
+    with st.expander('Dónde descargar el archivo'):
+        st.write('Toast → Reports → Labor → Tip management → By Day. Selecciona las fechas del periodo y exporta EmployeeTipTotals por sucursal.')
+    current_reports,current_errors=w.validate_saved_reports(inputs,period,names)
+    st.button('Continuar a revisión final',on_click=go,args=('Revisar y exportar',),type='primary',disabled=len(current_reports)!=len(C) or bool(current_errors))
+    st.stop()
+if page=='Incidencias':
+    if not queue:
+        st.success('No se encontraron incidencias previas. Todavía falta el cuadre final de la nómina.')
+        st.button('Continuar a propinas',on_click=go,args=('Propinas',),type='primary'); st.stop()
+    filtercol,searchcol=st.columns(2)
+    with filtercol: branch=st.selectbox('Sucursal',['all',*C],format_func=lambda x:'Ambas sucursales' if x=='all' else LABEL[x])
+    with searchcol: query=st.text_input('Buscar empleado').strip().casefold()
+    filtered=[(c,g,rs) for c,g,rs in queue if (branch=='all' or branch==c) and query in rs[0]['name'].casefold()]
+    st.caption(f'{len(filtered)} de {len(queue)} registros por revisar. Las decisiones verificadas se guardan en Neon.')
+    if not filtered: st.info('No hay coincidencias con esos filtros.'); st.stop()
+    choices=[(c,g) for c,g,rs in filtered]; by={(c,g):rs for c,g,rs in filtered}
+    if S.get('expert_case') not in choices: S['expert_case']=choices[0]
+    c,g=st.selectbox('Seleccionar empleado',choices,format_func=lambda k:LABEL[k[0]]+' · '+by[k][0]['name']+' · '+', '.join(dict.fromkeys(dash.LABELS[r['category']] for r in by[k])),key='expert_case')
+    actor=st.text_input('Nombre del operador (para guardar decisiones)',value=S.get('expert_operator_saved',''),key='expert_operator'); S['expert_operator_saved']=actor
+    with st.container(border=True): person_panel(c,g,found,actor)
+    with st.expander('Confirmar varias identidades recomendadas'):
+        b=st.selectbox('Empresa',C,format_func=LABEL.get,key='expert_batch_company'); l,d,a,store,_=found[b]; ui.reverse_panel(store,d,l,a,actor,'mapping_snapshot_'+b)
+    st.stop()
+# Only the review screen renders computation and release controls.
 with st.container(border=True):
-    st.subheader('2. Revisar empleados'); st.caption('Una ficha por persona. Resuelve identidad, puesto y salario en el mismo lugar.')
-    if queue:
-        choices=[(c,g) for c,g,rs in queue]; by={(c,g):rs for c,g,rs in queue}
-        if S.get('expert_case') not in choices: S['expert_case']=choices[0]
-        c,g=st.selectbox('Empleado por revisar',choices,format_func=lambda k:LABEL[k[0]]+' · '+by[k][0]['name']+' · '+', '.join(dict.fromkeys(dash.LABELS[r['category']] for r in by[k])),key='expert_case')
-        actor=st.text_input('Operador',value=S.get('expert_operator_saved',''),key='expert_operator'); S['expert_operator_saved']=actor
-        person_panel(c,g,found,actor)
-        with st.expander('Confirmar varias identidades recomendadas'):
-            b=st.selectbox('Empresa',C,format_func=LABEL.get,key='expert_batch_company'); l,d,a,store,_=found[b]; ui.reverse_panel(store,d,l,a,actor,'mapping_snapshot_'+b)
-    else: st.success('No se encontraron incidencias en el análisis previo.')
-with st.container(border=True):
-    st.subheader('3. Calcular y revisar')
+    st.subheader('Calcular vista previa')
     revisions={c:v[1]['revision'] for c,v in found.items()}; identity=gs.connection_identity(); report_hash={c:r['digest'] for c,r in reports.items()}
     ready=len(reports)==len(C) and not issues and closed(period[1])
-    if not ready: st.info('Carga los dos reportes válidos para calcular.')
+    if not ready:
+        st.info('Carga y guarda los dos reportes válidos para calcular.')
+        st.button('Ir a propinas',on_click=go,args=('Propinas',))
     if st.button('Calcular vista previa',type='primary',disabled=not ready,width='stretch'):
         invalidate()
         try:
@@ -320,7 +398,7 @@ with st.container(border=True):
         with st.expander('Avisos y controles adicionales',expanded=True):
             for a in result.get('avisos',[]): st.write(a.get('texto',''))
             if result.get('mapping_v4',{}).get('cross'): st.warning('Posibles relaciones entre LLCs. Valida jornada y reglas de empleador conjunto con el responsable de nómina.'); st.write(result['mapping_v4']['cross'])
-    st.subheader('4. Aprobar y entregar a Gusto')
+    st.subheader('Aprobar y entregar a Gusto')
     signature=run['sig']; actor=st.text_input('Responsable de revisión',value=S.get('expert_operator_saved',''),key='expert_final_actor')
     checked=st.checkbox('Revisé horas, primas, propinas, tarifas, clasificación salarial, avisos y partidas manuales. Entiendo que todavía no se ha pagado.',key='expert_check_'+signature)
     if st.button('Validar estado en Gusto y aprobar',disabled=bool(blockers) or not checked or not actor.strip() or not w.pending_period(states),type='primary'):
